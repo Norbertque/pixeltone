@@ -179,4 +179,44 @@ class UsbDescriptorParserTest {
         assertThat(UsbDescriptorParser.parse(ByteArray(0)))
             .isInstanceOf(ParseResult.Failure::class.java)
     }
+
+    @Test
+    fun `descriptors too short for what they are fail or are skipped without throwing`() {
+        val full = uac2AsyncDacDescriptors()
+        // A class-specific descriptor without even a subtype, right after the AC interface's.
+        val at = 18 + 9 + 9
+        val short = full.copyOfRange(0, at) + byteArrayOf(2, 0x24) + full.copyOfRange(at, full.size)
+        val parsed = UsbDescriptorParser.parse(short)
+        assertThat(parsed).isInstanceOf(ParseResult.Success::class.java)
+        assertThat((parsed as ParseResult.Success).topology.playbackAltSettings).hasSize(2)
+
+        // Every descriptor cut down to every length: never an exception.
+        val starts = generateSequence(0) { it + full[it] }.takeWhile { it < full.size }.toList()
+        for (start in starts) {
+            for (length in 2 until full[start]) {
+                val cut = full.copyOfRange(0, start) + length.toByte() + full.copyOfRange(start + 1, start + length) +
+                    full.copyOfRange(start + full[start], full.size)
+                UsbDescriptorParser.parse(cut)
+            }
+        }
+    }
+
+    @Test
+    fun `an input beside a UAC1 asynchronous output is its feedback without usage bits`() {
+        val blob = DescriptorBlob()
+        blob.descriptor(0x02, 0, 0, 2, 1, 0, 0xC0, 50)
+        blob.descriptor(0x04, 0, 0, 0, 1, 1, 0, 0)
+        blob.descriptor(0x24, 0x01, 0x00, 0x01, 40, 0, 1, 1)
+        blob.descriptor(0x24, 0x02, 0x01, 0x01, 0x01, 0, 2, 3, 0, 0, 0)
+        blob.descriptor(0x24, 0x03, 0x03, 0x02, 0x03, 0, 0x01, 0)
+        blob.descriptor(0x04, 1, 1, 2, 1, 2, 0, 0)
+        blob.descriptor(0x24, 0x01, 0x01, 1, 0x01, 0x00)
+        blob.descriptor(0x24, 0x02, 0x01, 2, 2, 16, 1, *rate3(44_100))
+        blob.descriptor(0x05, 0x01, 0x05, 200, 0, 1, 0, 0x81) // iso OUT, asynchronous
+        blob.descriptor(0x25, 0x01, 0x01, 0, 0, 0)
+        blob.descriptor(0x05, 0x81, 0x01, 3, 0, 1, 2, 0) // iso IN, no usage bits
+        val alt = parseOk(blob.build()).playbackAltSettings.single()
+        assertThat(alt.dataEndpoint.address).isEqualTo(0x01)
+        assertThat(alt.feedbackEndpoint?.address).isEqualTo(0x81)
+    }
 }

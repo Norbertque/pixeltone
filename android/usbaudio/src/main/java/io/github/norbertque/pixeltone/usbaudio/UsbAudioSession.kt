@@ -2,9 +2,13 @@ package io.github.norbertque.pixeltone.usbaudio
 
 import android.hardware.usb.UsbDeviceConnection
 import io.github.norbertque.pixeltone.usbaudio.descriptor.UacCapabilities
+import io.github.norbertque.pixeltone.usbaudio.descriptor.UacCapabilityProber
 import io.github.norbertque.pixeltone.usbaudio.descriptor.UacVersion
 import io.github.norbertque.pixeltone.usbaudio.negotiation.NegotiatedFormat
 import java.nio.ByteBuffer
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * One exclusive streaming session with a USB DAC.
@@ -15,7 +19,7 @@ import java.nio.ByteBuffer
  *
  * Single-owner: created by the exclusive-mode controller, handed to the audio sink, closed
  * exactly once. All methods are safe to call after [close] (they become no-ops / failures)
- * so a racing detach can't crash the playback thread.
+ * and while it runs, so a racing detach can't crash the playback thread.
  */
 class UsbAudioSession private constructor(
     private val connection: UsbDeviceConnection,
@@ -45,9 +49,18 @@ class UsbAudioSession private constructor(
     @Volatile
     var softwareGainQ16: Int = UNITY_GAIN_Q16
 
+    /** One change at a time: configuring, transport, volume. */
     private val lock = Any()
+
+    /**
+     * Keeps the native side alive under calls that don't take [lock] (the playback thread's,
+     * every few milliseconds): they hold it for reading, [close] for writing.
+     */
+    private val alive = ReentrantReadWriteLock()
     private var closed = false
-    private var claimed = false
+
+    /** The streaming interface that's ours; null before [claim]. */
+    private var claimed: Int? = null
 
     /** The stream configuration currently programmed into the DAC, if any. */
     @Volatile
@@ -66,18 +79,20 @@ class UsbAudioSession private constructor(
     fun claim(acInterface: Int, asInterface: Int): Boolean {
         synchronized(lock) {
             if (closed) return false
-            if (claimed) return true
+            if (claimed == asInterface) return true
             if (UsbAudioNative.nativeClaim(handle, acInterface, asInterface) != 0) return false
-            claimed = true
+            claimed = asInterface
             return true
         }
     }
 
     /** Class IN control transfer via libusb (post-claim); see [UsbAudioNative]. */
     fun controlTransferIn(requestType: Int, request: Int, value: Int, index: Int, buffer: ByteArray): Int {
-        if (closed) return -1
-        return UsbAudioNative.nativeControlTransferIn(handle, requestType, request, value, index, buffer)
+        return whileOpen(-1) { UsbAudioNative.nativeControlTransferIn(handle, requestType, request, value, index, buffer) }
     }
+
+    /** What [call] gives, or [otherwise] when the session is closed; it can't be closed meanwhile. */
+    private inline fun <T> whileOpen(otherwise: T, call: () -> T): T = alive.read { if (closed) otherwise else call() }
 
     /**
      * Programs [format]: claims interfaces on first use, selects the alt setting, routes
@@ -90,14 +105,10 @@ class UsbAudioSession private constructor(
             if (closed) return false
             val candidate = format.candidate
 
-            if (!claimed) {
-                if (UsbAudioNative.nativeClaim(
-                        handle, capabilities.controlInterfaceNumber, candidate.interfaceNumber
-                    ) != 0
-                ) {
-                    return false
-                }
-                claimed = true
+            if (claimed != candidate.interfaceNumber) {
+                // A device can have several outputs; the one before has to stop first.
+                stopStream()
+                if (!claim(capabilities.controlInterfaceNumber, candidate.interfaceNumber)) return false
             }
 
             if (UsbAudioNative.nativeConfigureStream(
@@ -131,18 +142,21 @@ class UsbAudioSession private constructor(
                 }
             }
 
+            val clockId = clock?.clockSourceId ?: candidate.clockSourceId ?: 0
             if (UsbAudioNative.nativeSetSampleRate(
                     handle = handle,
                     uacVersion = uacVersionCode,
-                    clockId = clock?.clockSourceId ?: candidate.clockSourceId ?: 0,
+                    clockId = clockId,
                     acInterface = capabilities.controlInterfaceNumber,
                     endpointAddress = candidate.endpointAddress,
                     rateHz = format.sampleRateHz
                 ) != 0
             ) {
                 // UAC1 devices without the sampling-frequency control run at a fixed or
-                // auto-detected rate; treat the failure as non-fatal for them.
-                if (uacVersionCode == 2 || candidate.uac1SampleRateControl) return false
+                // auto-detected rate; treat the failure as non-fatal for them. A UAC2 clock
+                // that can't be set is fine as long as it runs at the rate already.
+                if (uacVersionCode == 2 && clockRateHz(clockId) != format.sampleRateHz) return false
+                if (uacVersionCode != 2 && candidate.uac1SampleRateControl) return false
             }
 
             if (UsbAudioNative.nativeStart(handle) != 0) return false
@@ -151,11 +165,15 @@ class UsbAudioSession private constructor(
         }
     }
 
+    /** The rate a UAC2 clock runs at; null when it doesn't say. */
+    private fun clockRateHz(clockId: Int): Int? =
+        UacCapabilityProber.currentRateHz(capabilities.controlInterfaceNumber, clockId) { requestType, request, value, index, buffer ->
+            UsbAudioNative.nativeControlTransferIn(handle, requestType, request, value, index, buffer)
+        }
+
     /** Queues PCM. Returns bytes accepted (0 = backpressure), negative when the stream died. */
-    fun write(buffer: ByteBuffer, offset: Int, size: Int): Int {
-        if (closed) return -1
-        return UsbAudioNative.nativeWrite(handle, buffer, offset, size)
-    }
+    fun write(buffer: ByteBuffer, offset: Int, size: Int): Int =
+        whileOpen(-1) { UsbAudioNative.nativeWrite(handle, buffer, offset, size) }
 
     fun pause() {
         synchronized(lock) { if (!closed) UsbAudioNative.nativePause(handle) }
@@ -181,22 +199,22 @@ class UsbAudioSession private constructor(
     }
 
     val playedFrames: Long
-        get() = if (closed) 0 else UsbAudioNative.nativeGetPlayedFrames(handle)
+        get() = whileOpen(0L) { UsbAudioNative.nativeGetPlayedFrames(handle) }
 
     val consumedFrames: Long
-        get() = if (closed) 0 else UsbAudioNative.nativeGetConsumedFrames(handle)
+        get() = whileOpen(0L) { UsbAudioNative.nativeGetConsumedFrames(handle) }
 
     val bufferedFrames: Long
-        get() = if (closed) 0 else UsbAudioNative.nativeGetBufferedFrames(handle)
+        get() = whileOpen(0L) { UsbAudioNative.nativeGetBufferedFrames(handle) }
 
     val xrunCount: Int
-        get() = if (closed) 0 else UsbAudioNative.nativeGetXrunCount(handle)
+        get() = whileOpen(0) { UsbAudioNative.nativeGetXrunCount(handle) }
 
     val isAlive: Boolean
-        get() = !closed && UsbAudioNative.nativeIsAlive(handle)
+        get() = whileOpen(false) { UsbAudioNative.nativeIsAlive(handle) }
 
     val lastError: String?
-        get() = if (closed) null else UsbAudioNative.nativeGetLastError(handle)
+        get() = whileOpen(null) { UsbAudioNative.nativeGetLastError(handle) }
 
     /** [min, max, res] in 1/256 dB, or null when the DAC has no usable feature unit. */
     fun volumeRangeDb256(): IntArray? {
@@ -248,8 +266,10 @@ class UsbAudioSession private constructor(
         synchronized(lock) {
             if (closed) return
             stopStream()
-            closed = true
-            UsbAudioNative.nativeDestroy(handle)
+            alive.write {
+                closed = true
+                UsbAudioNative.nativeDestroy(handle)
+            }
             runCatching { connection.close() }
         }
     }

@@ -378,4 +378,61 @@ class UsbExclusiveModeControllerTest {
             .isEqualTo(UsbRememberedDevice.MIN_SOFTWARE_VOLUME_DB)
         assertThat(appliedGainQ16).isEqualTo(0) // floor mutes outright
     }
+
+    @Test
+    fun `volume keys can be set and read back at every step`() = runTest {
+        ackFlow.value = true
+        val controller = controller()
+        openVolumelessSession(controller)
+        controller.setDeviceVolumeSteps(0)
+        for (step in 1..controller.deviceVolumeMaxSteps) {
+            controller.adjustDeviceVolume(+1)
+            assertThat(controller.deviceVolumeSteps()).isEqualTo(step)
+        }
+    }
+
+    @Test
+    fun `a DAC plugged in again is asked about again`() = runTest {
+        val controller = controller()
+        enabledFlow.value = true
+        attachedFlow.value = listOf(device(permission = false))
+        assertThat(requestedPermissions).hasSize(1)
+        permissionFlow.tryEmit(UsbPermissionResult.Granted(device(permission = true)))
+        while (controller.activeSession == null) kotlinx.coroutines.yield()
+
+        attachedFlow.value = emptyList()
+        while (controller.state.value != UsbExclusiveState.NoDevice) kotlinx.coroutines.yield()
+        // Android forgot the permission, and without it the serial number can't be read.
+        attachedFlow.value = listOf(device(permission = false, name = "/dev/bus/usb/001/003"))
+        while (requestedPermissions.size < 2) kotlinx.coroutines.yield()
+        assertThat(controller.state.value).isInstanceOf(UsbExclusiveState.PermissionPending::class.java)
+    }
+
+    @Test
+    fun `quick presses on a DAC with a volume of its own all count`() = runTest {
+        val volumes = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val withVolume = caps().copy(
+            volume = io.github.norbertque.pixeltone.usbaudio.descriptor.VolumeCapability(2, hasMasterVolume = true, hasMasterMute = true)
+        )
+        every { session.capabilities } returns withVolume
+        every { session.volumeRangeDb256() } returns intArrayOf(-30 * 256, 0, 256)
+        every { session.currentVolumeDb256() } returns -20 * 256
+        every { session.setVolumeDb256(any()) } answers {
+            Thread.sleep(20)
+            volumes += firstArg<Int>()
+            true
+        }
+        val controller = controller()
+        enabledFlow.value = true
+        attachedFlow.value = listOf(device(permission = true))
+        while (controller.activeSession == null) kotlinx.coroutines.yield()
+        controller.hardwareVolumeFraction()
+        assertThat(controller.deviceVolumeSteps()).isEqualTo(10)
+
+        repeat(3) { controller.adjustDeviceVolume(+1) }
+        assertThat(controller.deviceVolumeSteps()).isEqualTo(13)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (volumes.lastOrNull() != -17 * 256 && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertThat(volumes.last()).isEqualTo(-17 * 256)
+    }
 }

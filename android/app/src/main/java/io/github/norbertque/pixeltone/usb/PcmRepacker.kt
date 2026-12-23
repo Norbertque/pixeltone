@@ -125,6 +125,21 @@ object PcmRepacker {
         input.position(input.limit())
     }
 
+    /**
+     * Converts to interleaved float PCM with the same channel count, for folding channels down
+     * (24-bit samples stay exact). Never on the bit-perfect path.
+     */
+    fun toFloat(input: ByteBuffer, source: Encoding, output: ByteBuffer) {
+        val in_ = input.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        output.order(ByteOrder.LITTLE_ENDIAN)
+        var offset = in_.position()
+        while (offset + source.bytesPerSample <= in_.limit()) {
+            output.putFloat((readS32Top(in_, offset, source) / 2147483648.0).toFloat())
+            offset += source.bytesPerSample
+        }
+        input.position(input.limit())
+    }
+
     /** Reads one sample as a 32-bit MSB-aligned signed value. */
     internal fun readS32Top(buffer: ByteBuffer, offset: Int, source: Encoding): Int = when (source) {
         Encoding.PCM_16 -> buffer.getShort(offset).toInt() shl 16
@@ -137,7 +152,8 @@ object PcmRepacker {
         }
         Encoding.PCM_32 -> buffer.getInt(offset)
         Encoding.FLOAT -> {
-            val v = buffer.getFloat(offset)
+            // A broken file's NaN is silence.
+            val v = buffer.getFloat(offset).let { if (it.isNaN()) 0f else it }
             // Scaling by 2^31 is exponent-only, so ≤24-bit integer material stays exact.
             (v.toDouble() * 2147483648.0).roundToLong()
                 .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())

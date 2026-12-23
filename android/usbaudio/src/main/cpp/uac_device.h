@@ -43,6 +43,8 @@ public:
 
     /** True when the bus enumerated the device at high speed (µframe timing). */
     bool isHighSpeed() const;
+    /** How many bytes a feedback endpoint sends at a time: 4, or 3 where it has no more. */
+    int feedbackBytes(uint8_t endpointAddress) const;
 
     libusb_context* context() const { return ctx_; }
     libusb_device_handle* handle() const { return handle_; }

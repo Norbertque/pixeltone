@@ -40,12 +40,14 @@ bool IsoStream::start() {
     // speed), stretched by the endpoint's service interval (2^(bInterval-1)).
     const int base = config_.highSpeed ? 8000 : 1000;
     const int intervalShift = config_.intervalCode > 0 ? config_.intervalCode - 1 : 0;
-    packetsPerSecond_ = base >> (intervalShift > 4 ? 4 : intervalShift);
+    intervalShift_ = intervalShift > 4 ? 4 : intervalShift;
+    packetsPerSecond_ = base >> intervalShift_;
     if (packetsPerSecond_ <= 0) packetsPerSecond_ = 1000;
 
     nominalRateQ16_ = (static_cast<uint64_t>(config_.rateHz) << 16) / packetsPerSecond_;
     maxFramesPerPacket_ = static_cast<uint32_t>(config_.maxPacketSize / frameBytes_);
-    const uint32_t nominalFrames = static_cast<uint32_t>(nominalRateQ16_ >> 16) + 1;
+    // Rounded up: 44.1 frames need room for 45, exactly 48 fit in 48.
+    const uint32_t nominalFrames = static_cast<uint32_t>((nominalRateQ16_ + 0xFFFF) >> 16);
     if (maxFramesPerPacket_ < nominalFrames) {
         device_.setLastError("IsoStream: wMaxPacketSize too small for rate");
         UA_LOGE("maxPacket=%d < needed %u frames × %d bytes", config_.maxPacketSize,
@@ -81,18 +83,20 @@ bool IsoStream::start() {
         context->transfer = libusb_alloc_transfer(packetsPerTransfer_);
         if (context->transfer == nullptr) {
             device_.setLastError("IsoStream: libusb_alloc_transfer failed");
-            running_.store(false);
+            stop(); // frees the ones before it
             return false;
         }
         transfers_.push_back(std::move(context));
     }
 
     if (config_.feedbackEndpointAddress != 0) {
-        feedbackBuffer_.resize(4);
+        // Never ask for more than the endpoint sends (3 bytes on many full-speed DACs): the
+        // kernel refuses the transfer otherwise.
+        feedbackBuffer_.resize(device_.feedbackBytes(config_.feedbackEndpointAddress));
         feedbackTransfer_ = libusb_alloc_transfer(1);
         if (feedbackTransfer_ == nullptr) {
             device_.setLastError("IsoStream: feedback transfer alloc failed");
-            running_.store(false);
+            stop();
             return false;
         }
     }
@@ -100,7 +104,10 @@ bool IsoStream::start() {
     for (auto& context : transfers_) {
         fillAndSubmit(*context);
         if (dead_.load()) {
-            running_.store(false);
+            // The kernel still holds the transfers submitted so far: they have to come back
+            // before their buffers may go.
+            eventThread_ = std::thread([this] { eventLoop(); });
+            stop();
             return false;
         }
     }
@@ -217,11 +224,13 @@ void IsoStream::writeWireSample(uint8_t* dst, int32_t s32top) const {
 }
 
 void IsoStream::beginApproach() {
+    // Devices may have more channels than we ever send audio on (the rest stay silent).
     uint8_t firstFrame[kMaxChannels * 4];
-    if (ring_->peek(firstFrame, frameBytes_) < static_cast<size_t>(frameBytes_)) {
+    if (ring_->availableToRead() < static_cast<size_t>(frameBytes_)) {
         fillState_ = FillState::kSilence;
         return;
     }
+    ring_->peek(firstFrame, std::min(config_.channels, kMaxChannels) * config_.subslotBytes);
     for (int ch = 0; ch < config_.channels && ch < kMaxChannels; ++ch) {
         rampTarget_[ch] = readWireSample(firstFrame + ch * config_.subslotBytes);
     }
@@ -295,6 +304,7 @@ uint32_t IsoStream::fillFrames(uint8_t* dst, uint32_t frames) {
 
             case FillState::kApproach: {
                 while (remaining > 0 && rampPos_ < rampFrames_) {
+                    if (channels < config_.channels) std::memset(cursor, 0, frameBytes_);
                     for (int ch = 0; ch < channels; ++ch) {
                         const int32_t value = static_cast<int32_t>(
                             static_cast<int64_t>(rampTarget_[ch]) * (rampPos_ + 1) /
@@ -315,8 +325,12 @@ uint32_t IsoStream::fillFrames(uint8_t* dst, uint32_t frames) {
                     beginDecay(FillState::kSilence);
                     continue;
                 }
-                const size_t got =
-                    ring_->read(cursor, static_cast<size_t>(remaining) * frameBytes_);
+                // Whole frames only: the ring may end in part of one, whose rest is still to
+                // come, and taking it would shift every channel after it.
+                const size_t available = ring_->availableToRead();
+                const size_t got = ring_->read(
+                    cursor, std::min(static_cast<size_t>(remaining) * frameBytes_,
+                                     available - available % frameBytes_));
                 const uint32_t gotFrames = static_cast<uint32_t>(got / frameBytes_);
                 if (gotFrames > 0) {
                     const uint8_t* lastFrame = cursor + (gotFrames - 1) * frameBytes_;
@@ -339,6 +353,7 @@ uint32_t IsoStream::fillFrames(uint8_t* dst, uint32_t frames) {
 
             case FillState::kDecay: {
                 while (remaining > 0 && rampPos_ < rampFrames_) {
+                    if (channels < config_.channels) std::memset(cursor, 0, frameBytes_);
                     for (int ch = 0; ch < channels; ++ch) {
                         const int32_t value = static_cast<int32_t>(
                             static_cast<int64_t>(rampTarget_[ch]) *
@@ -471,9 +486,17 @@ void IsoStream::onFeedbackComplete(libusb_transfer* transfer) {
             rateQ16 = static_cast<uint64_t>(raw) << 2;
         }
         if (rateQ16 != 0) {
-            // Sanity window: ±25% of nominal, otherwise ignore the sample.
+            // The value is per (micro)frame, a packet covers 2^intervalShift of them (USB 2.0,
+            // 5.12.4.2); a device that already counts per packet is understood too. Sanity
+            // window: ±25% of nominal, otherwise ignore the sample.
             const uint64_t nominal = self->nominalRateQ16_;
-            if (rateQ16 > nominal - nominal / 4 && rateQ16 < nominal + nominal / 4) {
+            const auto plausible = [nominal](uint64_t rate) {
+                return rate > nominal - nominal / 4 && rate < nominal + nominal / 4;
+            };
+            const uint64_t perPacket = rateQ16 << self->intervalShift_;
+            if (plausible(perPacket)) {
+                self->feedbackRateQ16_.store(perPacket, std::memory_order_release);
+            } else if (plausible(rateQ16)) {
                 self->feedbackRateQ16_.store(rateQ16, std::memory_order_release);
             }
         }

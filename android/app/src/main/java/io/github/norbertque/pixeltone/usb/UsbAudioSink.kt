@@ -28,6 +28,10 @@ import java.nio.ByteOrder
  *
  * A dead session (device unplugged) never throws into the player: buffers are swallowed and
  * [onSessionDead] fires so the exclusive-mode controller can pause and fall back gracefully.
+ *
+ * Media3 configures the sink for the next track while the end of the one before is still queued.
+ * The new format then waits ([pending]) until the first of its buffers comes: the same stream just
+ * goes on (gapless), another one starts once the queued audio has played.
  */
 @UnstableApi
 class UsbAudioSink(
@@ -38,7 +42,18 @@ class UsbAudioSink(
 
     private var listener: AudioSink.Listener? = null
 
-    private var inputFormat: Format? = null
+    /** What a [configure] asked for, and the DAC format it's played in. */
+    private class Setup(
+        val inputFormat: Format,
+        val source: SourceFormat,
+        val encoding: PcmRepacker.Encoding,
+        val format: NegotiatedFormat,
+    )
+
+    private var pending: Setup? = null
+    /** The queued audio was dropped (a seek), so there's nothing to play out before [pending]. */
+    private var dropped = false
+
     private var sourceFormat: SourceFormat? = null
     private var negotiated: NegotiatedFormat? = null
     private var sourceEncoding: PcmRepacker.Encoding? = null
@@ -51,14 +66,21 @@ class UsbAudioSink(
     private var pendingWire: ByteBuffer = EMPTY_BUFFER
     private var wireScratch: ByteBuffer = EMPTY_BUFFER
     private var pcm16Scratch: ByteBuffer = EMPTY_BUFFER
+    private var floatScratch: ByteBuffer = EMPTY_BUFFER
 
     /** Reused per-processor accumulators so the conversion path stays allocation-free. */
     private var downmixScratch: ByteBuffer = EMPTY_HEAP
     private var resampleScratch: ByteBuffer = EMPTY_HEAP
 
+    /** The time of the frame the DAC plays as its [baseFrames]th. */
     private var startMediaTimeUs = 0L
     private var startMediaTimeSet = false
+    private var baseFrames = 0L
+    /** The next buffer says what time it is: a new track, or a gap. */
+    private var needsSync = false
+    /** The DAC's frame count when the queue was last empty or dropped, and the bytes queued since. */
     private var flushBaseFrames = 0L
+    private var queuedBytes = 0L
     private var lastPositionUs = Long.MIN_VALUE
     private var draining = false
     private var reportedXruns = 0
@@ -127,31 +149,52 @@ class UsbAudioSink(
             preferDeepestDepth = session.capabilities.volume == null
         ) ?: throw AudioSink.ConfigurationException("No negotiable DAC format", inputFormat)
 
-        val sameStream = negotiated == format && session.currentFormat == format
-        if (!sameStream) {
-            if (!session.configure(format)) {
-                throw AudioSink.ConfigurationException(
-                    "DAC rejected ${format.sampleRateHz} Hz alt ${format.candidate.altSetting}: ${session.lastError}",
-                    inputFormat
-                )
+        val setup = Setup(inputFormat, source, encoding, format)
+        draining = false
+        if (negotiated != null) {
+            if (!session.isAlive) {
+                // Nothing to configure any more; the buffers to come are swallowed.
+                reportSessionDeadOnce()
+                return
             }
+            if (pendingWire.hasRemaining() || session.bufferedFrames > 0L) {
+                pending = setup
+                dropped = false
+                return
+            }
+        }
+        pending = null
+        if (!apply(setup)) throw AudioSink.ConfigurationException(rejected(format), inputFormat)
+    }
+
+    private fun rejected(format: NegotiatedFormat) =
+        "DAC rejected ${format.sampleRateHz} Hz alt ${format.candidate.altSetting}: ${session.lastError}"
+
+    /** Goes over to [setup], with nothing converted left to write; false when the DAC refuses it. */
+    private fun apply(setup: Setup): Boolean {
+        val format = setup.format
+        val source = setup.source
+        if (negotiated == format && session.currentFormat == format) {
+            // The same stream goes on; the next buffer says what time it is.
+            needsSync = true
+            // The same conversion too: a resampler keeps what it holds of the track before.
+            if (sourceFormat != source || sourceEncoding != setup.encoding) buildConversionPipeline(source, setup.encoding, format)
+        } else {
+            if (!session.configure(format)) return false
             // A freshly configured stream starts paused (silent PLL priming). Mid-playback
             // format changes — gapless 44.1→96 transitions — must resume it themselves:
             // ExoPlayer only re-calls play() after user-initiated actions.
             if (playing) session.resume()
+            buildConversionPipeline(source, setup.encoding, format)
+            startMediaTimeSet = false
+            lastPositionUs = Long.MIN_VALUE
+            flushBaseFrames = session.consumedFrames
+            queuedBytes = 0
+            reportedXruns = session.xrunCount
         }
-
-        this.inputFormat = inputFormat
-        this.sourceFormat = source
-        this.sourceEncoding = encoding
-        this.negotiated = format
-        buildConversionPipeline(source, encoding, format)
-
-        pendingWire = EMPTY_BUFFER
-        startMediaTimeSet = false
-        lastPositionUs = Long.MIN_VALUE
-        flushBaseFrames = session.consumedFrames
-        draining = false
+        sourceFormat = source
+        sourceEncoding = setup.encoding
+        negotiated = format
         sessionDeadReported = false
 
         UsbLog.i(
@@ -162,6 +205,23 @@ class UsbAudioSink(
             format.conversion.isBitPerfect
         )
         onFormatChanged(format, source)
+        return true
+    }
+
+    /**
+     * Goes over to what [configure] asked for, once the audio before it is out of the way; false
+     * while it isn't.
+     */
+    private fun applyPending(): Boolean {
+        val setup = pending ?: return true
+        val sameStream = negotiated == setup.format && session.currentFormat == setup.format
+        if (!sameStream && !dropped && session.bufferedFrames > 0L) return false
+        pending = null
+        dropped = false
+        if (!apply(setup)) {
+            throw AudioSink.InitializationException(rejected(setup.format), 0, setup.inputFormat, false, null)
+        }
+        return true
     }
 
     private fun buildConversionPipeline(
@@ -172,18 +232,16 @@ class UsbAudioSink(
         downmixProcessor = null
         resampleProcessor = null
 
-        var stageRate = source.sampleRateHz
+        val stageRate = source.sampleRateHz
         var stageChannels = source.channels
-        var stageEncoding = encoding
 
-        if (format.conversion.downmixed && (source.channels == 6 || source.channels == 8) &&
-            (encoding == PcmRepacker.Encoding.PCM_16 || encoding == PcmRepacker.Encoding.FLOAT)
-        ) {
+        if (format.conversion.downmixed && source.channels in SURROUND) {
             val processor = surroundToStereo()
             processor.configure(
                 AudioProcessor.AudioFormat(
                     stageRate, stageChannels,
-                    if (encoding == PcmRepacker.Encoding.FLOAT) C.ENCODING_PCM_FLOAT else C.ENCODING_PCM_16BIT
+                    // Mixes 16-bit or float: 24 and 32-bit integers become float first.
+                    if (encoding == PcmRepacker.Encoding.PCM_16) C.ENCODING_PCM_16BIT else C.ENCODING_PCM_FLOAT
                 )
             )
             processor.flush()
@@ -201,7 +259,6 @@ class UsbAudioSink(
             )
             processor.flush()
             resampleProcessor = processor
-            stageEncoding = PcmRepacker.Encoding.PCM_16
         }
     }
 
@@ -212,7 +269,7 @@ class UsbAudioSink(
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int
     ): Boolean {
-        val format = negotiated ?: return true.also { buffer.position(buffer.limit()) }
+        if (negotiated == null) return true.also { buffer.position(buffer.limit()) }
 
         if (!session.isAlive) {
             reportSessionDeadOnce()
@@ -220,11 +277,17 @@ class UsbAudioSink(
             return true
         }
 
-        if (!drainPendingWire()) return false
+        if (!drainPendingWire() || !applyPending()) return false
+        val format = negotiated ?: return true
 
-        if (!startMediaTimeSet) {
+        if (!startMediaTimeSet || needsSync) {
+            // This buffer plays after everything queued so far, which may still be the end of the
+            // track before.
             startMediaTimeUs = presentationTimeUs
+            baseFrames = flushBaseFrames + queuedBytes / (format.candidate.channels * format.candidate.subslotBytes)
             startMediaTimeSet = true
+            needsSync = false
+            lastPositionUs = Long.MIN_VALUE
         }
 
         convertToWire(buffer, format)
@@ -241,6 +304,14 @@ class UsbAudioSink(
         var stageChannels = source.channels
 
         downmixProcessor?.let { processor ->
+            if (stageEncoding == PcmRepacker.Encoding.PCM_24 || stageEncoding == PcmRepacker.Encoding.PCM_32) {
+                floatScratch = ensureCapacity(floatScratch, (stage.remaining() / stageEncoding.bytesPerSample) * 4)
+                floatScratch.clear()
+                PcmRepacker.toFloat(stage, stageEncoding, floatScratch)
+                floatScratch.flip()
+                stage = floatScratch
+                stageEncoding = PcmRepacker.Encoding.FLOAT
+            }
             stage = pushThrough(processor, stage, downmixScratch).also { downmixScratch = it }
             stageChannels = 2
         }
@@ -334,6 +405,7 @@ class UsbAudioSink(
         }
         if (written > 0) {
             pendingWire.position(pendingWire.position() + written)
+            queuedBytes += written
         }
         maybeReportUnderruns()
         return !pendingWire.hasRemaining()
@@ -363,9 +435,10 @@ class UsbAudioSink(
         val source = sourceFormat ?: return AudioSink.CURRENT_POSITION_NOT_SET
         if (!startMediaTimeSet) return AudioSink.CURRENT_POSITION_NOT_SET
 
-        val playedOutputFrames = (session.playedFrames - flushBaseFrames).coerceAtLeast(0)
         // Map DAC frames back to media time; with resampling the output rate differs from
-        // the source rate, so scale through the output rate directly.
+        // the source rate, so scale through the output rate directly. Negative while the end of
+        // the track before still plays: its times end where this one's start.
+        val playedOutputFrames = session.playedFrames - baseFrames
         val mediaTimeUs = startMediaTimeUs +
             playedOutputFrames * 1_000_000L / format.sampleRateHz.coerceAtLeast(1)
 
@@ -377,8 +450,7 @@ class UsbAudioSink(
 
     override fun handleDiscontinuity() {
         // Rebase on the next buffer's presentation time (gapless transitions).
-        startMediaTimeSet = false
-        lastPositionUs = Long.MIN_VALUE
+        needsSync = true
     }
 
     // ─── Transport ───────────────────────────────────────────────────────────
@@ -416,8 +488,11 @@ class UsbAudioSink(
         pendingWire = EMPTY_BUFFER
         downmixProcessor?.flush()
         resampleProcessor?.flush()
+        dropped = true
         flushBaseFrames = session.consumedFrames
+        queuedBytes = 0
         startMediaTimeSet = false
+        needsSync = false
         lastPositionUs = Long.MIN_VALUE
         draining = false
     }
@@ -425,7 +500,7 @@ class UsbAudioSink(
     override fun reset() {
         flush()
         playing = false
-        inputFormat = null
+        pending = null
         sourceFormat = null
         sourceEncoding = null
         negotiated = null

@@ -10,8 +10,10 @@ import io.github.norbertque.pixeltone.usbaudio.descriptor.UsbDescriptorParser
 import io.github.norbertque.pixeltone.usbaudio.negotiation.Conversion
 import io.github.norbertque.pixeltone.usbaudio.negotiation.NegotiatedFormat
 import io.github.norbertque.pixeltone.usbaudio.negotiation.SourceFormat
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -103,6 +105,9 @@ class UsbExclusiveModeController(
     /** Last known hardware volume fraction, cached so volume keys never block on USB I/O. */
     @Volatile
     private var cachedHardwareFraction: Float = 0.5f
+    /** Volume keys' transfers to the DAC, one after another. */
+    private val hardwareVolume = Mutex()
+    private var openedAtNs = 0L
     private var preMuteSoftwareDb: Float? = null
 
     init {
@@ -173,21 +178,29 @@ class UsbExclusiveModeController(
                 closeSessionLocked(lost = true)
                 _state.value = UsbExclusiveState.NoDevice
             }
+            val worked = System.nanoTime() - openedAtNs > WORKED_NS
             usbDeviceManager.refreshAttachedDevices()
+            // Unplugged, the devices change and that's it. A DAC that's still there only had an
+            // error: try it again, unless it does nothing but fail.
+            if (worked) {
+                delay(SETTLE_MS)
+                reconcile(settings.exclusiveEnabled.value, usbDeviceManager.attachedAudioDevices.value)
+            }
         }
     }
 
     /** Maps a 0..1 slider fraction onto the DAC's hardware volume range. */
-    fun setHardwareVolume(fraction: Float): Boolean {
+    fun setHardwareVolume(fraction: Float): Boolean =
+        sendHardwareVolume(fraction).also { ok -> if (ok) cachedHardwareFraction = fraction.coerceIn(0f, 1f) }
+
+    private fun sendHardwareVolume(fraction: Float): Boolean {
         val session = activeSession ?: return false
         val range = session.volumeRangeDb256() ?: return false
         val (min, max, resolution) = Triple(range[0], range[1], range[2].coerceAtLeast(1))
         val clamped = fraction.coerceIn(0f, 1f)
         val target = min + ((max - min) * clamped).toInt()
         val stepped = min + ((target - min) / resolution) * resolution
-        return session.setVolumeDb256(stepped).also { ok ->
-            if (ok) cachedHardwareFraction = clamped
-        }
+        return session.setVolumeDb256(stepped)
     }
 
     /** The DAC's current hardware volume as a 0..1 fraction of its range, or null. */
@@ -288,7 +301,7 @@ class UsbExclusiveModeController(
     fun deviceVolumeSteps(): Int {
         val session = activeSession ?: return 0
         return if (session.capabilities.volume != null) {
-            (cachedHardwareFraction * DEVICE_VOLUME_STEPS).toInt().coerceIn(0, DEVICE_VOLUME_STEPS)
+            (cachedHardwareFraction * DEVICE_VOLUME_STEPS).roundToInt().coerceIn(0, DEVICE_VOLUME_STEPS)
         } else {
             val db = _softwareVolumeDb.value ?: return 0
             stepsForDb(db)
@@ -299,8 +312,14 @@ class UsbExclusiveModeController(
         val session = activeSession ?: return
         val clamped = steps.coerceIn(0, DEVICE_VOLUME_STEPS)
         if (session.capabilities.volume != null) {
+            // The next key press counts from here, before the DAC has answered.
+            val fraction = clamped.toFloat() / DEVICE_VOLUME_STEPS
+            cachedHardwareFraction = fraction
             scope.launch(Dispatchers.IO) {
-                setHardwareVolume(clamped.toFloat() / DEVICE_VOLUME_STEPS)
+                hardwareVolume.withLock {
+                    // Only the newest of several presses is sent.
+                    if (cachedHardwareFraction == fraction && !sendHardwareVolume(fraction)) hardwareVolumeFraction()
+                }
             }
         } else {
             setSoftwareVolumeDb(dbForSteps(clamped))
@@ -330,7 +349,7 @@ class UsbExclusiveModeController(
     private fun stepsForDb(db: Float): Int =
         (((db - UsbRememberedDevice.MIN_SOFTWARE_VOLUME_DB) /
             (UsbRememberedDevice.MAX_SOFTWARE_VOLUME_DB - UsbRememberedDevice.MIN_SOFTWARE_VOLUME_DB)) *
-            DEVICE_VOLUME_STEPS).toInt().coerceIn(0, DEVICE_VOLUME_STEPS)
+            DEVICE_VOLUME_STEPS).roundToInt().coerceIn(0, DEVICE_VOLUME_STEPS)
 
     private fun dbForSteps(steps: Int): Float =
         UsbRememberedDevice.MIN_SOFTWARE_VOLUME_DB +
@@ -346,6 +365,11 @@ class UsbExclusiveModeController(
                 _state.value = UsbExclusiveState.Disabled
                 return
             }
+
+            // Android forgets its permission when a DAC is unplugged: ask again next time.
+            val attached = devices.mapTo(HashSet(), UsbDeviceInfo::key)
+            requestedDeviceKeys.retainAll(attached)
+            deniedDeviceKeys.retainAll(attached)
 
             // Keep the current session while its device stays attached.
             val currentDevice = sessionDevice
@@ -477,6 +501,7 @@ class UsbExclusiveModeController(
             is OpenOutcome.Opened -> {
                 activeSession = opened.session
                 sessionDevice = device
+                openedAtNs = System.nanoTime()
                 _state.value = UsbExclusiveState.Ready(device, opened.capabilities)
                 if (opened.capabilities.volume != null) {
                     // Prime the cache so volume keys have a truthful starting point.
@@ -534,6 +559,12 @@ class UsbExclusiveModeController(
     private companion object {
         private const val TAG = "UsbExclusiveMode"
         private const val DEVICE_VOLUME_STEPS = 30
+
+        /** A session that lasted this long worked, and is worth opening again after an error. */
+        private const val WORKED_NS = 10_000_000_000L
+
+        /** An unplugging shows as an error first; the system says so a moment later. */
+        private const val SETTLE_MS = 1_000L
     }
 }
 

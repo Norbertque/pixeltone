@@ -19,7 +19,13 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+/** On Robolectric for Media3's channel mixer, which keeps its matrices in a SparseArray. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
 class UsbAudioSinkTest {
 
     private val capabilities = UacCapabilities(
@@ -254,6 +260,129 @@ class UsbAudioSinkTest {
         sink.configure(pcm16Format(rate = 44_100), 0, null)
         sink.configure(pcm16Format(rate = 96_000), 0, null)
         io.mockk.verify(exactly = 0) { session.resume() }
+    }
+
+    private fun wire() = written.flatMap { it.toList() }.map { it.toInt() and 0xFF }
+
+    @Test
+    fun `the next track in the same format goes on without losing a byte`() {
+        val sink = sink()
+        sink.configure(pcm16Format(), 0, null)
+        acceptBytes = 2 // the ring is full: the rest of the buffer waits in the sink
+        assertThat(sink.handleBuffer(directBuffer(1, 2, 3, 4), 0L, 1)).isTrue()
+        bufferedFrames = 11_025
+
+        sink.configure(pcm16Format(), 0, null)
+        sink.handleDiscontinuity()
+        acceptBytes = 0
+        val next = directBuffer(5, 6, 7, 8)
+        assertThat(sink.handleBuffer(next, 1_000_000L, 1)).isFalse()
+        acceptBytes = Int.MAX_VALUE
+        assertThat(sink.handleBuffer(next, 1_000_000L, 1)).isTrue()
+
+        assertThat(wire()).containsExactly(1, 2, 3, 4, 5, 6, 7, 8).inOrder()
+        io.mockk.verify(exactly = 1) { session.configure(any(), any()) }
+    }
+
+    @Test
+    fun `another stream starts once the track before has played out`() {
+        val formats = mutableListOf<Int?>()
+        val sink = sink(onFormatChanged = { format, _ -> formats += format?.sampleRateHz })
+        sink.configure(pcm16Format(rate = 44_100), 0, null)
+        sink.handleBuffer(directBuffer(1, 2, 3, 4), 0L, 1)
+        bufferedFrames = 11_025
+
+        sink.configure(pcm16Format(rate = 96_000), 0, null)
+        val next = directBuffer(5, 6, 7, 8)
+        assertThat(sink.handleBuffer(next, 1_000_000L, 1)).isFalse()
+        assertThat(configuredFormat!!.sampleRateHz).isEqualTo(44_100)
+        assertThat(formats).containsExactly(44_100)
+
+        bufferedFrames = 0
+        assertThat(sink.handleBuffer(next, 1_000_000L, 1)).isTrue()
+        assertThat(configuredFormat!!.sampleRateHz).isEqualTo(96_000)
+        assertThat(formats).containsExactly(44_100, 96_000).inOrder()
+        assertThat(wire()).containsExactly(1, 2, 3, 4, 5, 6, 7, 8).inOrder()
+    }
+
+    @Test
+    fun `a seek doesn't wait for what it dropped`() {
+        val sink = sink()
+        sink.configure(pcm16Format(rate = 44_100), 0, null)
+        sink.handleBuffer(directBuffer(1, 2, 3, 4), 0L, 1)
+        bufferedFrames = 11_025
+        sink.configure(pcm16Format(rate = 96_000), 0, null)
+        sink.flush()
+        assertThat(sink.handleBuffer(directBuffer(5, 6, 7, 8), 0L, 1)).isTrue()
+        assertThat(configuredFormat!!.sampleRateHz).isEqualTo(96_000)
+    }
+
+    @Test
+    fun `the position runs on through a gapless change, by what's heard`() {
+        val sink = sink()
+        sink.configure(pcm16Format(rate = 44_100), 0, null)
+        // One second of track 1, a quarter of it still queued.
+        sink.handleBuffer(ByteBuffer.allocateDirect(44_100 * 4), 0L, 1)
+        playedFrames = 33_075
+        bufferedFrames = 11_025
+        assertThat(sink.getCurrentPositionUs(false)).isEqualTo(750_000L)
+
+        sink.configure(pcm16Format(rate = 44_100), 0, null)
+        sink.handleDiscontinuity()
+        assertThat(sink.getCurrentPositionUs(false)).isEqualTo(750_000L)
+        sink.handleBuffer(directBuffer(0, 0, 0, 0), 1_000_000L, 1)
+        assertThat(sink.getCurrentPositionUs(false)).isEqualTo(750_000L)
+        playedFrames = 44_100 + 4_410
+        assertThat(sink.getCurrentPositionUs(false)).isEqualTo(1_100_000L)
+    }
+
+    @Test
+    fun `a DAC gone at a track change throws nothing`() {
+        var deadCalls = 0
+        val sink = sink(onSessionDead = { deadCalls++ })
+        sink.configure(pcm16Format(), 0, null)
+        alive = false
+        sink.configure(pcm16Format(rate = 96_000), 0, null)
+        assertThat(sink.handleBuffer(directBuffer(1, 2, 3, 4), 0L, 1)).isTrue()
+        assertThat(deadCalls).isEqualTo(1)
+        assertThat(written).isEmpty()
+    }
+
+    @Test
+    fun `the centre channel is heard in stereo, whatever the channels and depth`() {
+        for (channels in 3..8) {
+            if (channels == 4) continue // no centre
+            for (encoding in intArrayOf(C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT, C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT)) {
+                written.clear()
+                val sink = sink()
+                val format = Format.Builder()
+                    .setSampleMimeType(MimeTypes.AUDIO_RAW)
+                    .setPcmEncoding(encoding)
+                    .setSampleRate(48_000)
+                    .setChannelCount(channels)
+                    .build()
+                sink.configure(format, 0, null)
+                val frame = ByteBuffer.allocateDirect(channels * 4).order(ByteOrder.LITTLE_ENDIAN)
+                for (channel in 0 until channels) {
+                    val loud = channel == 2
+                    when (encoding) {
+                        C.ENCODING_PCM_16BIT -> frame.putShort(if (loud) 0x4000 else 0)
+                        C.ENCODING_PCM_24BIT -> frame.put(0).put(0).put(if (loud) 0x40 else 0)
+                        C.ENCODING_PCM_32BIT -> frame.putInt(if (loud) 0x40000000 else 0)
+                        else -> frame.putFloat(if (loud) 0.5f else 0f)
+                    }
+                }
+                frame.flip()
+                assertThat(sink.handleBuffer(frame, 0L, 1)).isTrue()
+                val wire = ByteBuffer.wrap(written.reduce { a, b -> a + b }).order(ByteOrder.LITTLE_ENDIAN)
+                val bytes = configuredFormat!!.candidate.subslotBytes
+                assertThat(wire.limit()).isEqualTo(2 * bytes)
+                val left = if (bytes == 2) wire.getShort(0).toInt() shl 16 else wire.getInt(0)
+                val right = if (bytes == 2) wire.getShort(2).toInt() shl 16 else wire.getInt(4)
+                assertThat(left).isGreaterThan(0x08000000)
+                assertThat(right).isEqualTo(left)
+            }
+        }
     }
 
     @Test

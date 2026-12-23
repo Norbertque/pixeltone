@@ -76,6 +76,11 @@ bool UacDevice::claimInterfaces(int acInterface, int asInterface) {
 
     for (const auto& claim : claims) {
         if (*claim.slot == claim.number) continue; // already claimed
+        if (*claim.slot >= 0) {
+            // Another output of the same device: the one before goes back to the system.
+            libusb_release_interface(handle_, *claim.slot);
+            *claim.slot = -1;
+        }
         int rc = LIBUSB_ERROR_OTHER;
         for (int attempt = 0; attempt < kClaimRetries; ++attempt) {
             rc = libusb_claim_interface(handle_, claim.number);
@@ -217,6 +222,14 @@ bool UacDevice::isHighSpeed() const {
     libusb_device* device = libusb_get_device(handle_);
     if (device == nullptr) return false;
     return libusb_get_device_speed(device) >= LIBUSB_SPEED_HIGH;
+}
+
+int UacDevice::feedbackBytes(uint8_t endpointAddress) const {
+    libusb_device* device = libusb_get_device(handle_);
+    const int max = device != nullptr ? libusb_get_max_packet_size(device, endpointAddress) : 0;
+    const int bytes = max & 0x7FF;
+    if (max <= 0 || bytes == 0) return isHighSpeed() ? 4 : 3;
+    return bytes < 4 ? bytes : 4;
 }
 
 std::string UacDevice::lastError() const {

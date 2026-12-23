@@ -116,6 +116,7 @@ private:
 
     int frameBytes_ = 0;
     int packetsPerSecond_ = 0;
+    int intervalShift_ = 0; // a packet covers 2^this (micro)frames
     uint32_t maxFramesPerPacket_ = 0;
     int packetsPerTransfer_ = 0;
 

@@ -48,7 +48,7 @@ The same promise as on Windows (`docs/exclusive-mode.md`):
   24 bits, which is everything a decoder makes of FLAC/ALAC ≤ 24-bit). Mono duplicated into a
   stereo DAC also counts (samples unchanged).
 - **Converted** in the badge: the DAC lacks the source rate (resampled with Sonic, in 16-bit),
-  has less depth (truncated, no dither) or fewer channels (5.1/7.1 folded to stereo,
+  has less depth (truncated, no dither) or fewer channels (three to eight folded to stereo,
   `SurroundToStereo.kt`).
 - Playback speed and pitch stay at 1×. Future volume-scaling features (ReplayGain, crossfade,
   EQ) must stay off while a DAC is in use.
@@ -92,8 +92,14 @@ on the feature unit when there is one, else on the software range (−60…0 dB,
   preferences, `UsbSettings`); permission is asked again if Android forgot it, and playback goes
   on if it stopped because of the unplugging (per-DAC `autoResume`, on by default; no switch for
   it in Settings yet).
-- **Sample-rate changes between tracks** (44.1 → 96 kHz): the sink reprograms the alt setting
-  and clock in `configure()`; the stream starts in silence so the DAC's PLL locks first.
+- **Track changes**: Media3 calls `configure()` for the next track while the end of the one before
+  is still queued, so the sink keeps the new format until its first buffer comes. In the same
+  format the stream just goes on (gapless).
+- **Sample-rate changes between tracks** (44.1 → 96 kHz): once the queued audio has played out,
+  the sink reprograms the alt setting and clock; the stream starts in silence so the DAC's PLL
+  locks first.
+- **A driver error with the DAC still plugged in**: playback pauses, and the DAC is opened again
+  if it had worked for more than ten seconds (one that only fails is left alone).
 - **Screen off**: the playback service's foreground notification and `WAKE_MODE_LOCAL` keep the
   stream alive.
 - **Media session**: the session's player is swapped with the rebuilt one, so notification,
@@ -118,7 +124,8 @@ rate display, and a UAC1 dongle):
 2. Play FLAC 16/44.1, 24/96, 24/192, WAV 24-bit, MP3, Opus: Now Playing shows `USB • …` and the
    DAC's own display shows the *source* rate.
 3. While playing, other apps can't use the DAC; system sounds stay on the phone.
-4. A queue going 44.1 → 96 → 44.1 kHz: no pops at the changes.
+4. A queue going 44.1 → 96 → 44.1 kHz: no pops at the changes, and each track plays to its end. An
+   album whose tracks run into each other has no gap or jump between them.
 5. Seek, notification controls and headset buttons work; the seek bar keeps up.
 6. Unplug mid-track: playback pauses, no crash, Android's output works.
 7. Plug back in: permission (or remembered) → playback goes on.

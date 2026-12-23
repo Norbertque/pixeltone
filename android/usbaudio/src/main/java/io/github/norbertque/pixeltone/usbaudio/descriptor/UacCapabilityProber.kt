@@ -147,13 +147,13 @@ object UacCapabilityProber {
         return rates.toList()
     }
 
-    /** Reads the clock's current rate (diagnostics; the driver programs it explicitly anyway). */
+    /** Reads the rate a UAC2 clock runs at (one that can't be set may still have the right one). */
     fun currentRateHz(
-        topology: UacTopology,
+        controlInterfaceNumber: Int,
         clockSourceId: Int,
         controlTransfer: UsbControlTransfer
     ): Int? {
-        val index = (clockSourceId shl 8) or topology.controlInterfaceNumber
+        val index = (clockSourceId shl 8) or controlInterfaceNumber
         val buffer = ByteArray(4)
         val read = controlTransfer(REQUEST_TYPE_AC_GET, REQ_CUR, CS_SAM_FREQ_CONTROL shl 8, index, buffer)
         if (read < 4) return null

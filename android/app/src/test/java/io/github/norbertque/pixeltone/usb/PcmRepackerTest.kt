@@ -222,4 +222,14 @@ class PcmRepackerTest {
             previous = gain
         }
     }
+
+    @Test
+    fun `a NaN sample is silence`() {
+        val input = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+        input.putFloat(Float.NaN).putFloat(Float.POSITIVE_INFINITY).flip()
+        val output = out(8)
+        PcmRepacker.repack(input, PcmRepacker.Encoding.FLOAT, 2, 2, 4, output)
+        assertThat(output.getInt(0)).isEqualTo(0)
+        assertThat(output.getInt(4)).isEqualTo(Int.MAX_VALUE)
+    }
 }

@@ -39,7 +39,15 @@ object UsbDescriptorParser {
     /** UAC1 wFormatTag / UAC2 bmFormats bit 0: linear PCM. */
     private const val UAC1_FORMAT_PCM = 0x0001
 
-    fun parse(raw: ByteArray): ParseResult {
+    fun parse(raw: ByteArray): ParseResult =
+        try {
+            parseTopology(raw)
+        } catch (e: IndexOutOfBoundsException) {
+            // A descriptor shorter than its kind should be.
+            ParseResult.Failure("Malformed descriptor: ${e.message}")
+        }
+
+    private fun parseTopology(raw: ByteArray): ParseResult {
         val descriptors = splitDescriptors(raw)
             ?: return ParseResult.Failure("Malformed descriptor chain")
         if (descriptors.none { it.type == DT_CONFIG }) {
@@ -106,6 +114,7 @@ object UsbDescriptorParser {
                 }
 
                 DT_CS_INTERFACE -> when {
+                    d.bytes.size < 3 -> continue // no subtype: names nothing
                     currentClass == CLASS_AUDIO && currentSubclass == SUBCLASS_AUDIOCONTROL -> {
                         when (d.u8(2)) {
                             AC_HEADER -> {
@@ -208,7 +217,11 @@ object UsbDescriptorParser {
                         },
                         isFeedback = (attributes shr 4) and 0x03 == 0x01
                     )
-                    if (endpoint.isFeedback && endpoint.isInput) {
+                    // USB 1.1 had no usage bits: there, an input beside an asynchronous output
+                    // is its feedback.
+                    val feedsBack = endpoint.isFeedback ||
+                        (version == UacVersion.UAC1 && asDataEndpoint?.syncType == EndpointSyncType.ASYNCHRONOUS)
+                    if (feedsBack && endpoint.isInput) {
                         asFeedbackEndpoint = endpoint
                     } else if (!endpoint.isInput) {
                         asDataEndpoint = endpoint
