@@ -115,17 +115,18 @@ class Equalizer(val sampleRate: Int, val channels: Int) {
     /** Filters [count] interleaved samples of [samples] in place. */
     fun process(samples: DoubleArray, count: Int) {
         val width = channels.coerceAtLeast(1)
-        for (i in 0 until count) {
-            val channel = i % width
-            var v = samples[i] * preamp
-            for ((s, c) in sections.withIndex()) {
-                val z = (s * width + channel) * 2
+        for (i in 0 until count) samples[i] *= preamp
+        // Band by band over the whole buffer, so nothing is allocated for a sample.
+        for (s in sections.indices) {
+            val c = sections[s]
+            for (i in 0 until count) {
+                val z = (s * width + i % width) * 2
+                val v = samples[i]
                 val y = c.b0 * v + state[z]
                 state[z] = c.b1 * v - c.a1 * y + state[z + 1]
                 state[z + 1] = c.b2 * v - c.a2 * y
-                v = y
+                samples[i] = y
             }
-            samples[i] = v
         }
     }
 

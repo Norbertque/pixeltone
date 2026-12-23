@@ -135,6 +135,28 @@ class RemoteProtocolTest {
         assertNull(parseJamLink("$JAM_PAGE#v=1&h=192.168.1.20&f=$fingerprint&s=x"))
         assertNull(parseJamLink("https://example.com/#v=1&h=1.2.3.4&p=1&f=$fingerprint&s=x"))
         assertNull(parseJamLink(JAM_PAGE))
+        // Addresses no request can be made to.
+        assertNull(parseJamLink("$JAM_PAGE#v=1&h=not%20a%20host&p=47821&f=$fingerprint&s=x&n=PC"))
+        assertNull(parseJamLink("$JAM_PAGE#v=1&h=192.168.1.20&p=99999&f=$fingerprint&s=x&n=PC"))
+        assertEquals("fe80::1", parseJamLink("$JAM_PAGE#v=1&h=fe80::1&p=47821&f=$fingerprint&s=x&n=PC")?.host)
+    }
+
+    @Test
+    fun `tells a track that ended from one that was skipped`() {
+        val before = PcState(status = "playing", track = PcTrack(durationMs = 200_000.0), currentId = 1)
+        val next = before.copy(currentId = 2, positionMs = 0.0)
+        assertTrue(trackEnded(before, 199_500, next))
+        // The PC crossfades: it goes on before the end.
+        assertTrue(trackEnded(before, 189_000, next))
+        assertFalse(trackEnded(before, 60_000, next))
+        // The same track again (repeat one), or only paused near its end.
+        assertTrue(trackEnded(before, 199_500, before.copy(positionMs = 100.0)))
+        assertFalse(trackEnded(before, 199_500, before.copy(status = "paused", positionMs = 199_500.0)))
+        // A short one skipped in its first half.
+        val short = before.copy(track = PcTrack(durationMs = 10_000.0))
+        assertFalse(trackEnded(short, 4_000, short.copy(currentId = 2)))
+        assertFalse(trackEnded(before.copy(status = "paused"), 199_500, next))
+        assertFalse(trackEnded(null, 0, next))
     }
 
     @Test

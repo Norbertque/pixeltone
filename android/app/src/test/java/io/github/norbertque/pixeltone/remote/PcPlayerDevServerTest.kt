@@ -48,9 +48,13 @@ class PcPlayerDevServerTest {
         val track = ByteArray(44 + 44_100 * 4 * 3).also { wavHeader(it, dataBytes = it.size - 44) }
         val files = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/pc/") { exchange ->
+                // With ranges, as the phone's own server has them: a seek on the PC asks for the rest from there.
+                val from = exchange.requestHeaders.getFirst("Range")?.substringAfter("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
                 exchange.responseHeaders.add("Content-Type", "audio/wav")
-                exchange.sendResponseHeaders(200, track.size.toLong())
-                exchange.responseBody.use { it.write(track) }
+                exchange.responseHeaders.add("Accept-Ranges", "bytes")
+                exchange.responseHeaders.add("Content-Range", "bytes $from-${track.lastIndex}/${track.size}")
+                exchange.sendResponseHeaders(206, (track.size - from).toLong())
+                exchange.responseBody.use { it.write(track, from, track.size - from) }
             }
             start()
         }

@@ -151,7 +151,11 @@ headless Debian container; Windows builds come from GitHub Actions (`.github/wor
   `PlayerConnection` is the UI's `MediaController`, with the state as flows. A media id is the
   MediaStore track id: items a controller sends arrive without their URI, and
   `onAddMediaItems` puts it back from the id. The queue is saved to `files/queue.json` and
-  restored paused, also for playback resumption. Notification covers go through
+  restored paused, also for playback resumption (`PlayButtonReceiver` starts the service for
+  the play button and the widget only when there's a queue to pick up). Shuffling moves the
+  queue's own tracks, as on Windows (`playback/Shuffle.kt`): the queue is always in the order it
+  plays, and ExoPlayer's own shuffled order is never used. Never change the queue from inside a
+  player event: Media3's session crashes on it; post it. Notification covers go through
   `AlbumArtBitmapLoader` (MediaStore thumbnails). Cover addresses (`albumArtUri`) are the app's
   own `CoverProvider` (not exported; the session grants cars read access).
 - Android Auto: `playback/CarLibrary.kt` is the library as cars browse it (Home, Playlists,
@@ -166,7 +170,7 @@ headless Debian container; Windows builds come from GitHub Actions (`.github/wor
   pairing, pinned TLS, `PcConnection` (WebSocket session). While playback is on a PC,
   `PlaybackService` gives the media session `PcPlayer` (a Media3 `SimpleBasePlayer` mirroring
   the PC) instead of ExoPlayer, so app, notification, lock screen and volume keys drive the PC;
-  a hand-over serves phone tracks from `PhoneFileServer` (per-run secret in every URL).
+  a hand-over serves phone tracks from `PhoneFileServer` (every URL has a key for that one file).
   `PcConnectionDevServerTest` and `PcPlayerDevServerTest` run against
   `cargo run -p pp-remote --example dev_server` with `PIXELTONE_DEV_SERVER=port:code` (a
   pairing uses up the code; the server prints the next one).
@@ -174,7 +178,8 @@ headless Debian container; Windows builds come from GitHub Actions (`.github/wor
   declares `ACCESS_LOCAL_NETWORK` and asks for it when Play on opens and before joining a jam
   (`ui/remote/LocalNetworkAccess.kt`); without it discovery finds nothing and connections time
   out. The phone keeps playing until a PC has answered (`RemoteSession.reached`), and a PC that
-  hasn't within 12 s ends the session with a message (`PcConnection.begin`).
+  hasn't within 12 s ends the session with a message (`PcConnection.begin`). A PC that was
+  reached and went away is tried again for 5 min; then the phone has its own playback back.
 - Jams (`jam/JamControl.kt`, `ui/jam/`): a guest's own `PcConnection(guest = true)` in
   `RemoteControl.guestConnection` (never stored as a paired PC), joined from a jam link
   (`remote/JamLink.kt`; `MainActivity` takes the https page link and `pixeltone://jam?…`).
@@ -184,10 +189,15 @@ headless Debian container; Windows builds come from GitHub Actions (`.github/wor
   `JamDevServerTest` plays a whole jam against the dev server (`PIXELTONE_DEV_SERVER`).
 - The user's own data lives in the app's files: `lists.json` (favourites, playlists; tracks
   by `Track.fileKey` = folder + file name, which outlives MediaStore ids), `history.jsonl`
-  (listens counted by `PlayCounter` with Windows' rule) and the lyrics cache (`LyricsFinder`:
-  the file's tags, then LRCLIB). A long press on any track row opens its menu
-  (`LocalTrackMenu`). The sleep timer (`SleepTimer`) and the home-screen widget (`PlayerWidget`,
-  RemoteViews) are carried out by `PlaybackService`.
+  (listens counted by `PlayCounter` with Windows' rule; read in the background, so
+  `History.listens` is null at first) and the lyrics cache (`LyricsFinder`: the file's tags, then
+  LRCLIB). Write such files with `replaceFile` (whole or not at all; false on a full disk). A
+  long press on any track row opens its menu (`LocalTrackMenu`). The sleep timer (`SleepTimer`)
+  and the home-screen widget (`PlayerWidget`, RemoteViews) are carried out by `PlaybackService`.
+- Screens: a page reaches the others through its `Page` (`ui/PageNavigation.kt`), never
+  `nav.popBackStack()`: a page that's fading out still takes touches. Tabs go through `openTab`.
+  Lists that can be reordered share `ui/Reorder.kt`. A `pointerInput` block outlives the
+  composition it began in, so it reads callbacks through `rememberUpdatedState`.
 - Sound (Settings → Sound), as on Windows and only on Android's output (a DAC stays
   bit-perfect): the equaliser and ReplayGain are one Media3 audio processor
   (`playback/SoundProcessing.kt`) behind `SoundSink`, which hands it each track's tags with the
