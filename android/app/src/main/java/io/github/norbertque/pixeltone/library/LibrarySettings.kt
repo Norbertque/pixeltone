@@ -13,7 +13,7 @@ import kotlinx.serialization.json.Json
 class LibrarySettings(context: Context) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
     private val shortest = MutableStateFlow(prefs.getLong(SHORTEST, 0))
-    private val hidden = MutableStateFlow(prefs.getStringSet(HIDDEN, emptySet()).orEmpty().toSet())
+    private val hidden = MutableStateFlow(prefs.getStringSet(HIDDEN, emptySet()).orEmpty().mapTo(HashSet(), ::folderOnVolume).toSet())
     private val separators = MutableStateFlow(
         prefs.getString(SEPARATORS, null)?.let { runCatching { Json.decodeFromString(LIST, it) }.getOrNull() } ?: DEFAULT_ARTIST_SEPARATORS,
     )

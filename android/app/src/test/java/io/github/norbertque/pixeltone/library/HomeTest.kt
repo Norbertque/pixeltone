@@ -25,6 +25,16 @@ class HomeTest {
     }
 
     @Test
+    fun `an artist rarely plays twice in a row`() {
+        fun by(artist: String, id: Long) = tracks[0].copy(id = id, artist = artist)
+        val spread = spreadArtists(listOf(by("A", 1), by("A", 2), by("A", 3), by("B", 4), by("C", 5)))
+        assertEquals(listOf(1L, 4L, 3L, 5L, 2L).sorted(), spread.map { it.id }.sorted())
+        assertEquals(listOf("A", "B", "A", "C", "A"), spread.map { it.artist })
+        // Nothing left to put between them.
+        assertEquals(listOf("A", "A"), spreadArtists(listOf(by("A", 1), by("A", 2))).map { it.artist })
+    }
+
+    @Test
     fun `recently added albums come newest first`() {
         // Album 0 holds track 200, the newest file.
         assertEquals("Album 0", recentlyAdded(index).first().title)

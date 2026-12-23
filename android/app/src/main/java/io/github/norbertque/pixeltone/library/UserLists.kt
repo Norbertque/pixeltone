@@ -59,6 +59,9 @@ class UserLists(private val file: File) {
         lists.copy(favourites = if (on) listOf(ListedTrack.of(track)) + others else others)
     }
 
+    /** Takes the favourite in [file] ([ListedTrack.file]) out, also when the file has left the phone. */
+    fun removeFavourite(file: String) = change { lists -> lists.copy(favourites = lists.favourites.filterNot { it.file == file }) }
+
     /** A new playlist holding [tracks]; its id. */
     fun create(name: String, tracks: List<Track> = emptyList()): Long {
         var id = 0L
@@ -92,16 +95,21 @@ class UserLists(private val file: File) {
     private fun change(change: (Lists) -> Lists) {
         current.update(change)
         val snapshot = current.value
-        writes.launch { save(snapshot) }
+        // On a full disk the lists stay in memory; the next change writes them all again.
+        writes.launch { replaceFile(file, json.encodeToString(Lists.serializer(), snapshot)) }
     }
 
-    private fun load(): Lists =
-        runCatching { json.decodeFromString(Lists.serializer(), file.readText()) }.getOrNull() ?: Lists()
-
-    private fun save(lists: Lists) {
-        file.parentFile?.mkdirs()
-        val partial = File(file.parentFile, file.name + ".part")
-        partial.writeText(json.encodeToString(Lists.serializer(), lists))
-        partial.renameTo(file)
+    private fun load(): Lists {
+        if (!file.exists()) return Lists()
+        val read = runCatching { json.decodeFromString(Lists.serializer(), file.readText()) }.getOrElse {
+            // Never write over lists that can't be read: they stay beside the new ones.
+            file.renameTo(File(file.parentFile, file.name + ".bad"))
+            return Lists()
+        }
+        fun List<ListedTrack>.onVolume() = map { it.copy(file = fileKeyOnVolume(it.file)) }
+        return read.copy(
+            favourites = read.favourites.onVolume(),
+            playlists = read.playlists.map { it.copy(tracks = it.tracks.onVolume()) },
+        )
     }
 }

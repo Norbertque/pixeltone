@@ -122,7 +122,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** The phone's own listens go into the play history. */
-    private val counter by lazy { PlayCounter(System::currentTimeMillis, app.history::record) }
+    private val counter by lazy { PlayCounter(SystemClock::elapsedRealtime, record = app.history::record) }
     private val counting = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             counter.onTrack(trackOf(mediaItem), local.isPlaying, again = reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
@@ -863,7 +863,7 @@ class PlaybackService : MediaLibraryService() {
     /** The library as cars see it now; null until it has been read. */
     private fun carLibraryNow(): CarLibrary? {
         val index = app.library.index.value ?: return null
-        return CarLibrary(this, index, app.lists.lists.value, app.mixes.value, app.history.listens.value, app.librarySettings.albumSort.value)
+        return CarLibrary(this, index, app.lists.lists.value, app.mixes.value, app.history.listens.value.orEmpty(), app.librarySettings.albumSort.value)
     }
 
     /** The library as cars see it, once it has been read (and today's mixes made); null when the app may not read music. */

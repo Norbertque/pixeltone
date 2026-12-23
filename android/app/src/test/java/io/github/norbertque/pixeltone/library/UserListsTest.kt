@@ -58,6 +58,57 @@ class UserListsTest {
     }
 
     @Test
+    fun `lists that can't be read are kept beside the new ones`() {
+        val where = file().apply { writeText("""{"favourites":[{"fi""") }
+        val lists = UserLists(where)
+        assertEquals(Lists(), lists.lists.value)
+        lists.setFavourite(track("A"), true)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!where.exists() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals("""{"favourites":[{"fi""", File(where.path + ".bad").readText())
+        assertEquals(listOf("A"), UserLists(where).lists.value.favourites.map { it.title })
+    }
+
+    @Test
+    fun `lists that can't be written stay in memory`() {
+        val crashes = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> crashes += e }
+        try {
+            val lists = UserLists(File(File.createTempFile("lists", ""), "lists.json"))
+            lists.setFavourite(track("A"), true)
+            Thread.sleep(200)
+            assertEquals(1, lists.lists.value.favourites.size)
+            assertEquals(emptyList<Throwable>(), crashes.toList())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(handler)
+        }
+    }
+
+    @Test
+    fun `a favourite whose file is gone can be removed`() {
+        val lists = UserLists(file())
+        lists.setFavourite(track("A"), true)
+        lists.setFavourite(track("B"), true)
+        lists.removeFavourite("Music/Album/A.flac")
+        assertEquals(listOf("B"), lists.lists.value.favourites.map { it.title })
+    }
+
+    @Test
+    fun `lists from before Android 10 find their files again`() {
+        assertEquals("Music/Album/", folderOnVolume("/storage/emulated/0/Music/Album"))
+        assertEquals("Music/", folderOnVolume("/storage/1A2B-3C4D/Music"))
+        assertEquals("/", folderOnVolume("/storage/emulated/0"))
+        assertEquals("Music/Album/", folderOnVolume("Music/Album/"))
+        assertEquals("/", folderOnVolume("/"))
+        val where = file().apply {
+            writeText("""{"favourites":[{"file":"/storage/emulated/0/Music/Album/A.flac","title":"A"},{"file":"/storage/emulated/0/B.mp3","title":"B"}]}""")
+        }
+        val index = LibraryIndex(listOf(track("A"), track("B", "B.mp3", folder = "/")))
+        assertEquals(listOf("A", "B"), UserLists(where).lists.value.favourites.map { index.trackByFile(it.file)?.title })
+    }
+
+    @Test
     fun `renamed and deleted playlists`() {
         val lists = UserLists(file())
         val first = lists.create("One")

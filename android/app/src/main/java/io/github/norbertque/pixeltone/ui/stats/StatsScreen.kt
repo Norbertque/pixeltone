@@ -21,6 +21,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -38,6 +39,8 @@ import io.github.norbertque.pixeltone.library.ListeningStats
 import io.github.norbertque.pixeltone.library.listeningStats
 import io.github.norbertque.pixeltone.ui.BackButton
 import io.github.norbertque.pixeltone.ui.Message
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val PERIODS = listOf(R.string.stats_week, R.string.stats_month, R.string.stats_all)
 private const val DAY_MS = 86_400_000L
@@ -48,13 +51,17 @@ fun StatsScreen(app: PixeltoneApp, onBack: () -> Unit) {
     val index by app.library.index.collectAsStateWithLifecycle()
     var period by rememberSaveable { mutableIntStateOf(1) }
     val now = remember(listens) { System.currentTimeMillis() }
-    val stats = remember(listens, period, index) {
+    val stats by produceState<ListeningStats?>(null, listens, period, index) {
+        val heard = listens ?: return@produceState
         val since = when (period) {
             0 -> now - 7 * DAY_MS
             1 -> now - 30 * DAY_MS
             else -> null
         }
-        listeningStats(listens, since, artistsOf = { index?.artistNames(it) ?: listOf(it) })
+        val library = index
+        value = withContext(Dispatchers.Default) {
+            listeningStats(heard, since, artistsOf = { library?.artistNames(it) ?: listOf(it) })
+        }
     }
     StatsContent(
         stats = stats,
@@ -69,7 +76,8 @@ fun StatsScreen(app: PixeltoneApp, onBack: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatsContent(
-    stats: ListeningStats,
+    /** Null while they're worked out. */
+    stats: ListeningStats?,
     period: Int,
     now: Long,
     onPeriod: (Int) -> Unit,
@@ -89,6 +97,7 @@ fun StatsContent(
                     ) { Text(stringResource(label)) }
                 }
             }
+            if (stats == null) return@Column
             if (stats.plays == 0) {
                 Message(stringResource(R.string.stats_empty))
                 return@Column

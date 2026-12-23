@@ -1,6 +1,8 @@
 package io.github.norbertque.pixeltone.library
 
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,8 +25,14 @@ data class Listen(
 /**
  * Turns playback into listens. A listen counts as on Windows (`src-tauri/src/history.rs`):
  * after half the track or 4 minutes, whichever is first, and never under 30 seconds.
+ *
+ * [clock] says how long something was heard and never jumps; [date] says when it started.
  */
-class PlayCounter(private val clock: () -> Long, private val record: (Listen) -> Unit) {
+class PlayCounter(
+    private val clock: () -> Long,
+    private val date: () -> Long = System::currentTimeMillis,
+    private val record: (Listen) -> Unit,
+) {
     private class Current(val track: Track, val startedAt: Long) {
         var heardMs = 0L
         var playingSince: Long? = null
@@ -42,7 +50,7 @@ class PlayCounter(private val clock: () -> Long, private val record: (Listen) ->
         val listening = current
         if (listening != null && track != null && !again && listening.track.fileKey == track.fileKey) return
         finish(now)
-        current = track?.let { Current(it, now).apply { if (playing) playingSince = now } }
+        current = track?.let { Current(it, date()).apply { if (playing) playingSince = now } }
     }
 
     @Synchronized
@@ -85,23 +93,45 @@ class PlayCounter(private val clock: () -> Long, private val record: (Listen) ->
 class History(private val file: File) {
     private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val json = Json { ignoreUnknownKeys = true }
-    private val current = MutableStateFlow(load())
+    private val current = MutableStateFlow<List<Listen>?>(null)
 
-    /** Oldest first. */
-    val listens: StateFlow<List<Listen>> = current.asStateFlow()
+    /** Oldest first; null until the file has been read. */
+    val listens: StateFlow<List<Listen>?> = current.asStateFlow()
+
+    init {
+        // Years of listens take a while to read: in the background, before anything is recorded.
+        writes.launch { current.value = load() }
+    }
 
     fun record(listen: Listen) {
-        current.update { it + listen }
         writes.launch {
+            current.update { it.orEmpty() + listen }
+            append(json.encodeToString(Listen.serializer(), listen))
+        }
+    }
+
+    /** Adds [line] to the file, on a line of its own even when the last one was cut off. */
+    private fun append(line: String) {
+        try {
             file.parentFile?.mkdirs()
-            file.appendText(json.encodeToString(Listen.serializer(), listen) + "\n")
+            RandomAccessFile(file, "rw").use { out ->
+                val end = out.length()
+                val cut = end > 0 && out.run { seek(end - 1); read() } != '\n'.code
+                out.seek(end)
+                out.write(((if (cut) "\n" else "") + line + "\n").toByteArray())
+            }
+        } catch (_: IOException) {
+            // A full disk: this listen is only remembered until the app stops.
         }
     }
 
     private fun load(): List<Listen> =
         runCatching {
-            file.readLines().mapNotNull { line ->
-                line.takeIf { it.isNotBlank() }?.let { runCatching { json.decodeFromString(Listen.serializer(), it) }.getOrNull() }
+            file.useLines { lines ->
+                lines.filter(String::isNotBlank)
+                    .mapNotNull { runCatching { json.decodeFromString(Listen.serializer(), it) }.getOrNull() }
+                    .map { it.copy(track = it.track.copy(file = fileKeyOnVolume(it.track.file))) }
+                    .toList()
             }
         }.getOrDefault(emptyList())
 }

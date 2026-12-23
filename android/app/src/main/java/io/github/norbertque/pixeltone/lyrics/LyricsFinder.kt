@@ -5,12 +5,14 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.core.content.edit
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.MetadataRetriever
 import androidx.media3.extractor.metadata.id3.BinaryFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.security.MessageDigest
@@ -65,7 +67,7 @@ private data class LrclibTrack(
  * (Vorbis comments LYRICS/UNSYNCEDLYRICS, ID3 USLT), then LRCLIB online (when allowed), cached in
  * the app's cache; tracks LRCLIB doesn't know are asked again after a week.
  */
-class LyricsFinder(private val context: Context) {
+class LyricsFinder(private val context: Context, private val lrclib: String = LRCLIB) {
     private val prefs = context.getSharedPreferences("lyrics", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
     private val cache = File(context.cacheDir, "lyrics")
@@ -95,8 +97,9 @@ class LyricsFinder(private val context: Context) {
         val now = System.currentTimeMillis()
         val known = cached != null && (cached.synced != null || cached.plain != null || cached.instrumental)
         if (cached != null && (known || now - cached.fetchedAt < RETRY_MS)) return@withContext cached.toLyrics()
-        if (!allowed.value) return@withContext cached?.toLyrics()
-        val found = runCatching { lrclib(request) }.getOrElse { return@withContext cached?.toLyrics() }
+        // LRCLIB finds nothing without an artist.
+        if (!allowed.value || request.artist == null) return@withContext cached?.toLyrics()
+        val found = runCatching { ask(request, request.artist) }.getOrElse { return@withContext cached?.toLyrics() }
         val entry = Cached(found?.synced?.takeIf(String::isNotBlank), found?.plain?.takeIf(String::isNotBlank), found?.instrumental == true, now)
         runCatching {
             cache.mkdirs()
@@ -113,9 +116,8 @@ class LyricsFinder(private val context: Context) {
     }
 
     /** The exact signature first (LRCLIB allows a couple of seconds on the length), then a search. */
-    private fun lrclib(request: LyricsRequest): LrclibTrack? {
+    private fun ask(request: LyricsRequest, artist: String): LrclibTrack? {
         val seconds = (request.durationMs + 500) / 1000
-        val artist = request.artist ?: return null
         if (!request.album.isNullOrBlank() && seconds > 0) {
             val exact = get(
                 "/api/get?track_name=${q(request.title)}&artist_name=${q(artist)}&album_name=${q(request.album)}&duration=$seconds",
@@ -127,9 +129,16 @@ class LyricsFinder(private val context: Context) {
         return best(tracks, seconds.takeIf { it > 0 })
     }
 
+    /** LRCLIB's answer; null when it doesn't know the track. Throws when it can't say (busy, away). */
     private fun get(path: String): String? {
-        val request = Request.Builder().url(LRCLIB + path).header("User-Agent", USER_AGENT).build()
-        return client.newCall(request).execute().use { resp -> if (resp.isSuccessful) resp.body.string() else null }
+        val request = Request.Builder().url(lrclib + path).header("User-Agent", USER_AGENT).build()
+        return client.newCall(request).execute().use { resp ->
+            when {
+                resp.isSuccessful -> resp.body.string()
+                resp.code == 404 -> null
+                else -> throw IOException("LRCLIB: HTTP ${resp.code}")
+            }
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -142,14 +151,7 @@ class LyricsFinder(private val context: Context) {
             for (f in 0 until group.length) {
                 val metadata = group.getFormat(f).metadata ?: continue
                 for (i in 0 until metadata.length()) {
-                    val text = when (val entry = metadata[i]) {
-                        is VorbisComment -> entry.value.takeIf { entry.key.uppercase() in VORBIS_KEYS }
-                        is BinaryFrame -> if (entry.id == "USLT") uslt(entry.data) else null
-                        is TextInformationFrame ->
-                            entry.values.firstOrNull().takeIf { entry.id == "TXXX" && entry.description?.uppercase() in VORBIS_KEYS }
-                        else -> null
-                    }
-                    text?.let { Lyrics.of(it, Lyrics.Source.FILE) }?.let { return it }
+                    lyricsIn(metadata[i])?.let { Lyrics.of(it, Lyrics.Source.FILE) }?.let { return it }
                 }
             }
         }
@@ -161,13 +163,25 @@ class LyricsFinder(private val context: Context) {
         const val LRCLIB = "https://lrclib.net"
         const val USER_AGENT = "Pixeltone for Android (https://github.com/Norbertque/pixeltone)"
         const val RETRY_MS = 7L * 24 * 3600 * 1000
-        val VORBIS_KEYS = setOf("LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
 
         fun q(text: String): String = URLEncoder.encode(text, "UTF-8")
 
         fun sha1(text: String): String =
             MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
     }
+}
+
+private val LYRICS_KEYS = setOf("LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")
+
+/** The lyrics a tag holds, if that's what it is: a Vorbis comment, or ID3's USLT, which MP4's ©lyr becomes too. */
+@OptIn(UnstableApi::class)
+internal fun lyricsIn(entry: Metadata.Entry): String? = when (entry) {
+    is VorbisComment -> entry.value.takeIf { entry.key.uppercase() in LYRICS_KEYS }
+    is BinaryFrame -> if (entry.id == "USLT") uslt(entry.data) else null
+    is TextInformationFrame -> entry.values.firstOrNull().takeIf {
+        entry.id == "USLT" || (entry.id == "TXXX" && entry.description?.uppercase() in LYRICS_KEYS)
+    }
+    else -> null
 }
 
 /** "Aurora Lane feat. Neon Child" → "Aurora Lane": LRCLIB's search knows the main artist. */

@@ -1,6 +1,11 @@
 package io.github.norbertque.pixeltone.library
 
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Locale
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -38,7 +43,7 @@ class MixesTest {
 
     @Test
     fun `a genre's mix only takes its own tracks`() {
-        val mixes = todaysMixes(index, emptyList(), emptyList(), day)
+        val mixes = todaysMixes(index, emptyList(), emptyList(), day, ZoneOffset.UTC)
         val jazz = mixes.mix("genre:jazz")!!
         assertEquals(30, jazz.tracks.size)
         assertTrue(jazz.tracks.all { "Jazz" in it.genres })
@@ -57,10 +62,27 @@ class MixesTest {
     @Test
     fun `mixes hold all day while today's listening goes on`() {
         val before = (0 until 10).map { heard(it, start - (it + 1) * 3_600_000L) }
-        val morning = todaysMixes(index, before, emptyList(), day)
-        val evening = todaysMixes(index, before + (20 until 40).map { heard(it, start + it * 60_000L) }, emptyList(), day)
+        val morning = todaysMixes(index, before, emptyList(), day, ZoneOffset.UTC)
+        val evening = todaysMixes(index, before + (20 until 40).map { heard(it, start + it * 60_000L) }, emptyList(), day, ZoneOffset.UTC)
         assertEquals(morning, evening)
-        val tomorrow = todaysMixes(index, before, emptyList(), day + 1)
+        val tomorrow = todaysMixes(index, before, emptyList(), day + 1, ZoneOffset.UTC)
         assertNotEquals(morning.mix("genre:rock"), tomorrow.mix("genre:rock"))
+    }
+
+    @Test
+    fun `a day begins at the user's midnight`() {
+        val prague = ZoneId.of("Europe/Prague")
+        // Heard at 23:30 UTC the day before: 0:30 of this day in Prague, so not before it.
+        val late = listOf(heard(3, start - 30 * 60_000L))
+        assertEquals(todaysMixes(index, emptyList(), emptyList(), day, prague), todaysMixes(index, late, emptyList(), day, prague))
+        assertNotEquals(
+            todaysMixes(index, emptyList(), emptyList(), day, ZoneOffset.UTC),
+            todaysMixes(index, late, emptyList(), day, ZoneOffset.UTC),
+        )
+    }
+
+    @Test
+    fun `no mix until the history has been read`() = runBlocking {
+        assertNull(mixesOf(flowOf(index), flowOf(null), flowOf(Lists())).first())
     }
 }

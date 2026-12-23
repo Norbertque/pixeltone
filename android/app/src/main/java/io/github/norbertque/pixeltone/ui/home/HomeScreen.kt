@@ -104,6 +104,7 @@ fun HomeScreen(
     val data by produceState<HomeData?>(null, index, listens, mixes) {
         val library = index ?: return@produceState
         val made = mixes ?: return@produceState
+        val heard = listens ?: return@produceState
         value = withContext(Dispatchers.Default) {
             val now = System.currentTimeMillis()
             val month = Calendar.getInstance().apply {
@@ -118,9 +119,9 @@ fun HomeScreen(
                 artists = library.artists.size,
                 durationMs = library.tracks.sumOf { it.durationMs },
                 mix = made.daily.tracks,
-                monthMs = listeningStats(listens, since = month).heardMs,
-                recentlyPlayed = recentlyPlayedAlbums(library, listens),
-                topArtists = topArtists(library, listens, since = month),
+                monthMs = listeningStats(heard, since = month).heardMs,
+                recentlyPlayed = recentlyPlayedAlbums(library, heard),
+                topArtists = topArtists(library, heard, since = month),
                 recentlyAdded = recentlyAdded(library),
                 genreMixes = made.genres,
             )

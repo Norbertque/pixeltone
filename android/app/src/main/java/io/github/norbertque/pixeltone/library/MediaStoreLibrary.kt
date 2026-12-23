@@ -157,7 +157,7 @@ class MediaStoreLibrary(private val context: Context, settings: LibrarySettings)
                         discNumber = (discAndTrack / 1000).takeIf { it > 0 },
                         trackNumber = (discAndTrack % 1000).takeIf { it > 0 },
                         year = c.getInt(year).takeIf { it > 0 },
-                        folder = if (relativePaths) place else File(place).parent.orEmpty(),
+                        folder = if (relativePaths) place else folderOnVolume(File(place).parent.orEmpty()),
                         fileName = c.getString(fileName).orEmpty(),
                         addedAt = c.getLong(added),
                         genres = if (genre >= 0) c.text(genre)?.let { splitGenres(listOf(it)) }.orEmpty() else emptyList(),

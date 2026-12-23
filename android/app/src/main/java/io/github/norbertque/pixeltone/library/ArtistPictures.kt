@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -159,8 +160,8 @@ data class ArtistPicture(val url: String? = null, val checkedAt: Long = 0)
 /**
  * The library's artist pictures, found in the background as on Windows (`artist_images.rs`):
  * the artists with the most tracks first, a few lookups a second, misses asked again after 30
- * days; offline, the next round goes on where this one stopped. Kept in the app's files;
- * turning them off removes them.
+ * days; whom it couldn't ask about (offline, or Deezer is away) it tries again after a while.
+ * Kept in the app's files; turning them off removes them.
  */
 class ArtistPictures(context: Context, private val index: StateFlow<LibraryIndex?>, private val deezer: Deezer = Deezer()) {
     private val prefs = context.getSharedPreferences("artist_pictures", Context.MODE_PRIVATE)
@@ -199,29 +200,51 @@ class ArtistPictures(context: Context, private val index: StateFlow<LibraryIndex
     }
 
     private suspend fun round(library: LibraryIndex) {
-        val artists = library.artists.filter { worthLookingUp(it.name) }.sortedByDescending { it.tracks.size }
-        for (artist in artists) {
-            val now = System.currentTimeMillis()
-            val seen = known.value[artist.key]
-            if (seen != null && (seen.url != null || now - seen.checkedAt < RETRY_MISSES_MS)) continue
-            val clues = ArtistClues(
-                albums = artist.albums.sortedByDescending { album -> album.tracks.count { it in artist.tracks } }.map { it.title },
-                tracks = artist.tracks.map { it.title },
-            )
-            val url = try {
-                deezer.find(artist.name, clues)
+        var left = library.artists.filter { worthLookingUp(it.name) && !isKnown(it.key) }.sortedByDescending { it.tracks.size }
+        var pause = FIRST_RETRY_MS
+        while (left.isNotEmpty()) {
+            val failed = ArrayList<Artist>()
+            for (artist in left) {
+                val found = lookUp(artist)
+                if (found == null) {
+                    // Offline, or Deezer is away; or it has trouble with this one: the others get their turn.
+                    failed += artist
+                    delay(pause)
+                    pause = minOf(pause * 2, LONGEST_RETRY_MS)
+                    continue
+                }
+                known.value = known.value + (artist.key to found)
+                save()
+                pause = FIRST_RETRY_MS
+                delay(PAUSE_MS)
+            }
+            left = failed
+            if (left.isNotEmpty()) delay(LONGEST_RETRY_MS)
+        }
+    }
+
+    private fun isKnown(key: String): Boolean {
+        val seen = known.value[key] ?: return false
+        return seen.url != null || System.currentTimeMillis() - seen.checkedAt < RETRY_MISSES_MS
+    }
+
+    /** What Deezer says about [artist]'s picture; null when it couldn't be asked. */
+    private suspend fun lookUp(artist: Artist): ArtistPicture? {
+        val own = artist.tracks.mapTo(HashSet(), Track::id)
+        val clues = ArtistClues(
+            albums = artist.albums.sortedByDescending { album -> album.tracks.count { it.id in own } }.map { it.title },
+            tracks = artist.tracks.map { it.title },
+        )
+        while (true) {
+            try {
+                return ArtistPicture(deezer.find(artist.name, clues), System.currentTimeMillis())
             } catch (_: DeezerQuotaException) {
                 delay(QUOTA_PAUSE_MS)
-                continue
             } catch (_: IOException) {
-                // Offline, or Deezer is away: the next round goes on from here.
-                return
-            } catch (_: kotlinx.serialization.SerializationException) {
-                return
+                return null
+            } catch (_: SerializationException) {
+                return null
             }
-            known.value = known.value + (artist.key to ArtistPicture(url, now))
-            save()
-            delay(PAUSE_MS)
         }
     }
 
@@ -229,7 +252,7 @@ class ArtistPictures(context: Context, private val index: StateFlow<LibraryIndex
         runCatching { json.decodeFromString(serializer, file.readText()) }.getOrDefault(emptyMap())
 
     private fun save() {
-        runCatching { file.writeText(json.encodeToString(serializer, known.value)) }
+        replaceFile(file, json.encodeToString(serializer, known.value))
     }
 
     private companion object {
@@ -237,5 +260,7 @@ class ArtistPictures(context: Context, private val index: StateFlow<LibraryIndex
         const val PAUSE_MS = 250L
         const val QUOTA_PAUSE_MS = 10_000L
         const val RETRY_MISSES_MS = 30L * 86_400_000
+        const val FIRST_RETRY_MS = 60_000L
+        const val LONGEST_RETRY_MS = 3_600_000L
     }
 }

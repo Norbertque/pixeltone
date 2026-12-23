@@ -23,3 +23,16 @@ fun replaceFile(file: File, text: String): Boolean {
         false
     }
 }
+
+/**
+ * A folder as MediaStore names it since Android 10: without the volume it's on and with a slash at
+ * its end ("Music/Album/"; "/" for the volume's own). [folder] may be a path from before, like
+ * "/storage/emulated/0/Music/Album".
+ */
+fun folderOnVolume(folder: String): String = VOLUME.replace(folder.trimEnd('/') + "/", "").ifEmpty { "/" }
+
+/** A [Track.fileKey] the way it's written since Android 10 ([folderOnVolume]). */
+internal fun fileKeyOnVolume(key: String): String =
+    if (VOLUME.find(key) == null) key else folderOnVolume(key.substringBeforeLast('/')).trimEnd('/') + "/" + key.substringAfterLast('/')
+
+private val VOLUME = Regex("^/storage/(emulated/\\d+|[^/]+)/")

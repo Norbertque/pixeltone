@@ -91,7 +91,7 @@ fun PlaylistScreen(app: PixeltoneApp, id: Long?, onBack: () -> Unit) {
             if (playlist != null) {
                 app.lists.removeAt(playlist.id, i)
             } else {
-                rows[i].track?.let { app.lists.setFavourite(it, false) }
+                app.lists.removeFavourite(rows[i].listed.file)
             }
         },
         onMove = { from, to -> playlist?.let { app.lists.move(it.id, from, to) } },

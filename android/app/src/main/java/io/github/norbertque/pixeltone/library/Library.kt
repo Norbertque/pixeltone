@@ -102,7 +102,8 @@ class LibraryIndex(
         // Artists are told apart by their folded name; the spelling used most often names them.
         val spellings = HashMap<String, HashMap<String, Int>>()
         val ownTracks = HashMap<String, MutableList<Track>>()
-        val albumsOf = HashMap<String, LinkedHashSet<Album>>()
+        // By key: an album's hash goes through all its tracks.
+        val albumsOf = HashMap<String, LinkedHashMap<String, Album>>()
         fun note(name: String): String {
             val key = fold(name)
             spellings.getOrPut(key) { HashMap() }.merge(name, 1) { a, b -> a + b }
@@ -112,9 +113,11 @@ class LibraryIndex(
             for (name in artistNames(track.artist)) ownTracks.getOrPut(note(name)) { ArrayList() }.add(track)
         }
         for (album in albums) {
-            for (name in artistNames(album.artist)) albumsOf.getOrPut(note(name)) { LinkedHashSet() }.add(album)
+            for (name in artistNames(album.artist)) {
+                if (!isVarious(name)) albumsOf.getOrPut(note(name)) { LinkedHashMap() }[album.key] = album
+            }
             for (track in album.tracks) {
-                for (name in artistNames(track.artist)) albumsOf.getOrPut(fold(name)) { LinkedHashSet() }.add(album)
+                for (name in artistNames(track.artist)) albumsOf.getOrPut(fold(name)) { LinkedHashMap() }[album.key] = album
             }
         }
         val oldestFirst = compareBy<Album> { it.year ?: Int.MAX_VALUE }.then(compareBy(collator, Album::title))
@@ -123,7 +126,7 @@ class LibraryIndex(
                 Artist(
                     key = key,
                     name = names.maxBy { it.value }.key,
-                    albums = albumsOf[key].orEmpty().sortedWith(oldestFirst),
+                    albums = albumsOf[key]?.values.orEmpty().sortedWith(oldestFirst),
                     tracks = ownTracks[key].orEmpty(),
                 )
             }
@@ -264,6 +267,9 @@ private val WHITESPACE = Regex("\\s+")
 /** Lower case without accents, for matching: "Příběh" → "pribeh". */
 internal fun fold(text: String): String =
     MARKS.replace(Normalizer.normalize(text.trim(), Normalizer.Form.NFD), "").lowercase(Locale.ROOT)
+
+/** What compilations carry as their album artist: no artist of the library, as on Windows (`is_various`). */
+private fun isVarious(name: String): Boolean = fold(name) in setOf("various artists", "various", "va", "v.a.")
 
 private val GENRE_SEPARATORS = Regex("[;/,\\\\\u0000]")
 private val ID3_NUMBER = Regex("^\\(\\d+\\)")

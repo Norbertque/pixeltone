@@ -8,7 +8,8 @@ import org.junit.Test
 class HistoryTest {
     private var now = 0L
     private val recorded = mutableListOf<Listen>()
-    private val counter = PlayCounter({ now }, recorded::add)
+    private var date = 1_700_000_000_000L
+    private val counter = PlayCounter({ now }, { date }, recorded::add)
     private var nextId = 1L
 
     private fun track(title: String, durationMs: Long) =
@@ -63,9 +64,60 @@ class HistoryTest {
         val listen = Listen(ListedTrack("Music/a.flac", "A", "Artist", "Album"), 1_000, 60_000)
         history.record(listen)
         history.record(listen.copy(startedAt = 2_000))
+        assertEquals(2, awaitListens(history, 2).size)
+        assertEquals(history.listens.value, awaitListens(History(file), 2))
+    }
+
+    /** The history is read and written in the background: waits until it holds [count]. */
+    private fun awaitListens(history: History, count: Int): List<Listen> {
         val deadline = System.currentTimeMillis() + 5_000
-        while (History(file).listens.value.size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(20)
-        assertEquals(history.listens.value, History(file).listens.value)
+        while ((history.listens.value?.size ?: -1) < count && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        Thread.sleep(50) // the file's line follows
+        return history.listens.value.orEmpty()
+    }
+
+    @Test
+    fun `a line cut off by a flat battery costs no further listen`() {
+        val file = File.createTempFile("history", ".jsonl")
+        val listen = Listen(ListedTrack("Music/a.flac", "A"), 1_000, 60_000)
+        awaitListens(History(file).apply { record(listen) }, 1)
+        file.appendText("""{"track":{"file":"Mus""")
+        awaitListens(History(file).apply { record(listen.copy(startedAt = 2_000)) }, 2)
+        assertEquals(listOf(1_000L, 2_000L), awaitListens(History(file), 2).map { it.startedAt })
+    }
+
+    @Test
+    fun `a history that can't be written stays in memory`() {
+        val inTheWay = File.createTempFile("history", "")
+        val crashes = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> crashes += e }
+        try {
+            val history = History(File(inTheWay, "history.jsonl"))
+            history.record(Listen(ListedTrack("Music/a.flac", "A"), 1_000, 60_000))
+            assertEquals(1, awaitListens(history, 1).size)
+            assertEquals(emptyList<Throwable>(), crashes.toList())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(handler)
+        }
+    }
+
+    @Test
+    fun `setting the phone's clock changes no listen`() {
+        val song = track("Song", 100_000)
+        counter.onTrack(song, playing = true)
+        val started = date
+        now += 5_000
+        date += 3_600_000
+        counter.onTrack(null, playing = false)
+        assertTrue(recorded.isEmpty())
+
+        counter.onTrack(song, playing = true)
+        now += 60_000
+        date -= 7_200_000
+        counter.flush()
+        assertEquals(60_000L, recorded.single().heardMs)
+        assertEquals(started + 3_600_000, recorded.single().startedAt)
     }
 
     @Test

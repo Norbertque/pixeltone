@@ -86,6 +86,19 @@ class LibraryIndexTest {
     }
 
     @Test
+    fun `Various Artists is no artist`() {
+        val index = LibraryIndex(
+            listOf(
+                track("A", artist = "Dan", album = "Hits", albumArtist = "Various Artists"),
+                track("B", artist = "Eva", album = "More Hits", albumArtist = "VA"),
+            ),
+            Locale.ENGLISH,
+        )
+        assertEquals(listOf("Dan", "Eva"), index.artists.map { it.name })
+        assertEquals("Various Artists", index.albums.first().artist)
+    }
+
+    @Test
     fun `search ignores case and accents, and every word must match`() {
         val index = LibraryIndex(
             listOf(

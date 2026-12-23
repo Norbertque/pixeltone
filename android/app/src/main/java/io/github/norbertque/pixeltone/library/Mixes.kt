@@ -1,5 +1,8 @@
 package io.github.norbertque.pixeltone.library
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -57,10 +60,17 @@ fun mixGenres(index: LibraryIndex, listens: List<Listen>, now: Long): List<Genre
 
 /**
  * Today's mixes ([dailyMix], and its rule within each of [mixGenres]). Only what was heard before
- * [day] counts, so they stay the same all day while today's listening goes on.
+ * [day] (counted from 1970) began in [zone] counts, so they stay the same all day while today's
+ * listening goes on.
  */
-fun todaysMixes(index: LibraryIndex, listens: List<Listen>, favourites: List<ListedTrack>, day: Long): Mixes {
-    val start = day * DAY_MS
+fun todaysMixes(
+    index: LibraryIndex,
+    listens: List<Listen>,
+    favourites: List<ListedTrack>,
+    day: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+): Mixes {
+    val start = LocalDate.ofEpochDay(day).atStartOfDay(zone).toInstant().toEpochMilli()
     val before = listens.filter { it.startedAt < start }
     return Mixes(
         daily = Mix(Mix.DAILY, null, dailyMix(index, before, favourites, day, now = start)),
@@ -70,21 +80,25 @@ fun todaysMixes(index: LibraryIndex, listens: List<Listen>, favourites: List<Lis
     )
 }
 
-/** [todaysMixes], made again when the library, the history or the favourites change, or a day begins. */
+/**
+ * [todaysMixes], made again when the library, the history or the favourites change, or a day begins
+ * where the user is.
+ */
 fun mixesOf(
     index: Flow<LibraryIndex?>,
-    listens: Flow<List<Listen>>,
+    listens: Flow<List<Listen>?>,
     lists: Flow<Lists>,
     clock: () -> Long = System::currentTimeMillis,
 ): Flow<Mixes?> {
     val days = flow {
         while (true) {
-            emit(clock() / DAY_MS)
+            val zone = ZoneId.systemDefault()
+            emit(Instant.ofEpochMilli(clock()).atZone(zone).toLocalDate().toEpochDay() to zone)
             delay(60_000)
         }
     }.distinctUntilChanged()
     val favourites = lists.map { it.favourites }.distinctUntilChanged()
-    return combine(index, listens, favourites, days) { library, heard, loved, day ->
-        library?.let { todaysMixes(it, heard, loved, day) }
+    return combine(index, listens, favourites, days) { library, heard, loved, (day, zone) ->
+        if (library == null || heard == null) null else todaysMixes(library, heard, loved, day, zone)
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 }

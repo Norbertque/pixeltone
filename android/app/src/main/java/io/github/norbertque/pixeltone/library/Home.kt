@@ -46,7 +46,19 @@ fun dailyMix(
     take(fromArtists, limit / 2)
     take(loved, limit / 4)
     take(anything, limit)
-    return chosen.values.toList().shuffled(random)
+    return spreadArtists(chosen.values.shuffled(random))
+}
+
+/** [tracks] in an order where the same artist rarely plays twice in a row, as on Windows. */
+internal fun spreadArtists(tracks: List<Track>): List<Track> {
+    val order = tracks.toMutableList()
+    for (i in 1 until order.size) {
+        val before = order[i - 1].artist
+        if (order[i].artist != before) continue
+        val other = (i + 1 until order.size).firstOrNull { order[it].artist != before } ?: break
+        order[i] = order[other].also { order[other] = order[i] }
+    }
+    return order
 }
 
 /** An album with its last listen (Home's "Recently played"). */
