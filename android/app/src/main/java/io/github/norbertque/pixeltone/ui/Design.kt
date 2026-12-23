@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -34,9 +35,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
+import kotlinx.coroutines.delay
 
 /**
  * The seek bar of Pixeltone on Windows (`WavyProgress.svelte`): the played part is a wave that
@@ -55,7 +58,21 @@ fun WavySeekBar(
     wavelength: Dp = 42.dp,
     height: Dp = 44.dp,
 ) {
+    val seek by rememberUpdatedState(onSeek)
     var held by remember { mutableStateOf<Float?>(null) }
+    // Where it was last let go: shown until the player is there too, or a second has gone by.
+    var sent by remember { mutableStateOf<Float?>(null) }
+    fun go(to: Float) {
+        sent = to
+        seek(to)
+    }
+    LaunchedEffect(sent) {
+        if (sent != null) {
+            delay(1_000)
+            sent = null
+        }
+    }
+    LaunchedEffect(sent, value) { if (sent?.let { abs(it - value) < 0.02f } == true) sent = null }
     var amp by remember { mutableFloatStateOf(0f) }
     var phase by remember { mutableFloatStateOf(0f) }
     val waving = playing && held == null
@@ -68,12 +85,12 @@ fun WavySeekBar(
             last = now
             val target = if (waving) 1f else 0f
             amp += (target - amp) * (1 - exp(-dt * 14f))
-            if (kotlin.math.abs(target - amp) < 0.01f) amp = target
+            if (abs(target - amp) < 0.01f) amp = target
             if (amp > 0f) phase += dt * 7f
             if (!waving && amp == 0f) break
         }
     }
-    val shown = (held ?: value).coerceIn(0f, 1f)
+    val shown = (held ?: sent ?: value).coerceIn(0f, 1f)
     val primary = MaterialTheme.colorScheme.primary
     val track = MaterialTheme.colorScheme.secondaryContainer
     val thumbColor = if (held != null) MaterialTheme.colorScheme.onPrimaryContainer else primary
@@ -85,14 +102,14 @@ fun WavySeekBar(
                 contentDescription = label
                 progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f)
                 setProgress { target ->
-                    onSeek(target.coerceIn(0f, 1f))
+                    go(target.coerceIn(0f, 1f))
                     true
                 }
             }
             .pointerInput(Unit) {
                 val pad = thickness.toPx() / 2 + amplitude.toPx()
                 fun at(x: Float) = ((x - pad) / (size.width - pad * 2).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                detectTapGestures { onSeek(at(it.x)) }
+                detectTapGestures { go(at(it.x)) }
             }
             .pointerInput(Unit) {
                 val pad = thickness.toPx() / 2 + amplitude.toPx()
@@ -100,7 +117,7 @@ fun WavySeekBar(
                 detectHorizontalDragGestures(
                     onDragStart = { held = at(it.x) },
                     onDragEnd = {
-                        held?.let(onSeek)
+                        held?.let(::go)
                         held = null
                     },
                     onDragCancel = { held = null },

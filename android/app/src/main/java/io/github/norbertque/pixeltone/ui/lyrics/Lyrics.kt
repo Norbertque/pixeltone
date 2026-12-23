@@ -93,7 +93,7 @@ fun LyricsBody(state: LyricsState, online: Boolean, positionMs: Long, onSeek: (L
 private fun Synced(lines: List<LyricLine>, source: Lyrics.Source, positionMs: Long, onSeek: (Long) -> Unit) {
     val current = lines.indexOfLast { (it.timeMs ?: 0) <= positionMs }
     val list = rememberLazyListState()
-    // Follow the song, unless the user is reading elsewhere right now.
+    // Follow the track, unless the user is reading elsewhere right now.
     LaunchedEffect(current) {
         if (current >= 0 && !list.isScrollInProgress) list.animateScrollToItem((current - 2).coerceAtLeast(0))
     }

@@ -21,7 +21,9 @@ import io.github.norbertque.pixeltone.playback.QueueEntry
 import io.github.norbertque.pixeltone.playback.TrackFormat
 import io.github.norbertque.pixeltone.ui.library.AlbumContent
 import io.github.norbertque.pixeltone.ui.library.ArtistContent
+import io.github.norbertque.pixeltone.ui.library.DeletePlaylistDialog
 import io.github.norbertque.pixeltone.ui.library.LibraryContent
+import io.github.norbertque.pixeltone.ui.library.TrackMenu
 import io.github.norbertque.pixeltone.ui.player.MiniPlayer
 import io.github.norbertque.pixeltone.ui.player.NowPlayingContent
 import io.github.norbertque.pixeltone.ui.player.NowPlayingPanel
@@ -190,6 +192,20 @@ class ScreensTest {
 
     @Test
     fun nowPlaying() = shot("now-playing") { NowPlayingContent(playing, 95_000, NoControls, onBack = {}) }
+
+    @Test
+    @Config(qualifiers = "w891dp-h411dp-land-420dpi")
+    fun nowPlayingLandscape() = shot("now-playing-landscape") {
+        NowPlayingContent(playing, 95_000, NoControls, onBack = {}, favourite = true, onAddToPlaylist = {}, sleep = "Stops in 23:41")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun nowPlayingNarrow() = shot("now-playing-narrow") { NowPlayingContent(playing, 95_000, NoControls, onBack = {}, favourite = true, onAddToPlaylist = {}) }
+
+    @Test
+    @Config(qualifiers = "w411dp-h420dp-420dpi")
+    fun nowPlayingSplitScreen() = shot("now-playing-split-screen") { NowPlayingContent(playing, 95_000, NoControls, onBack = {}, favourite = true) }
 
     @Test
     fun nowPlayingDark() = shot("now-playing-dark", dark = true) {
@@ -466,6 +482,21 @@ class ScreensTest {
     @Test
     fun nowPlayingFavourite() = shot("now-playing-favourite", dark = true) {
         NowPlayingContent(playing, 95_000, NoControls, {}, favourite = true, onAddToPlaylist = {})
+    }
+
+    @Test
+    fun playlistDelete() = shot("playlist-delete") { DeletePlaylistDialog("Road trip", {}, {}) }
+
+    @Test
+    fun trackMenu() = shot("track-menu", dark = true) {
+        Library(tab = 0)
+        TrackMenu(index.tracks[2], favourite = false, hasAlbum = true, hasArtist = true, queueable = true, onAction = {}, onDismiss = {})
+    }
+
+    @Test
+    @Config(fontScale = 2f)
+    fun soundSettingsLargeFont() = shot("settings-sound-large-font") {
+        SoundContent(Sound(eq = EqSettings(enabled = true)), {}, usbExclusive = false, onBack = {})
     }
 
     @Test

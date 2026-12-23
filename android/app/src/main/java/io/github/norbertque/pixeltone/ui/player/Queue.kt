@@ -2,7 +2,6 @@ package io.github.norbertque.pixeltone.ui.player
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,7 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ClearAll
@@ -32,28 +31,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import io.github.norbertque.pixeltone.R
 import io.github.norbertque.pixeltone.playback.PlaybackState
 import io.github.norbertque.pixeltone.playback.PlayerControls
 import io.github.norbertque.pixeltone.playback.QueueEntry
 import io.github.norbertque.pixeltone.ui.Message
 import io.github.norbertque.pixeltone.ui.library.Cover
+import io.github.norbertque.pixeltone.ui.rememberReorder
+import io.github.norbertque.pixeltone.ui.reorderActions
+import io.github.norbertque.pixeltone.ui.reorderHandle
+import io.github.norbertque.pixeltone.ui.reorderRow
 
 /** How many tracks, then shuffle and Clear, as on Windows. */
 @Composable
@@ -102,55 +97,18 @@ fun QueueList(
         return
     }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (state.index - 1).coerceAtLeast(0))
-    // Each row is its position in the player's queue, in the order shown.
-    var rows by remember(state.queue) { mutableStateOf(state.queue.indices.toList()) }
-    var dragged by remember { mutableStateOf<Int?>(null) }
-    var offset by remember { mutableFloatStateOf(0f) }
+    val reorder = rememberReorder(list, state.queue, onMove = controls::move)
     LazyColumn(state = list, modifier = modifier.fillMaxSize(), contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        itemsIndexed(rows, key = { _, row -> row }) { _, row ->
-            val isDragged = row == dragged
+        // Each row is its position in the player's queue.
+        items(reorder.order, key = { it }) { row ->
             QueueRow(
                 entry = state.queue[row],
                 current = row == state.index,
                 playing = row == state.index && state.isPlaying,
                 played = state.index >= 0 && row < state.index,
                 editable = editable,
-                modifier = Modifier
-                    .zIndex(if (isDragged) 1f else 0f)
-                    .graphicsLayer { translationY = if (isDragged) offset else 0f },
-                handle = Modifier.pointerInput(row) {
-                    detectDragGestures(
-                        onDragStart = {
-                            dragged = row
-                            offset = 0f
-                        },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            offset += amount.y
-                            val shown = list.layoutInfo.visibleItemsInfo
-                            val me = shown.firstOrNull { it.key == row } ?: return@detectDragGestures
-                            val middle = (me.offset + me.size / 2 + offset).toInt()
-                            val over = shown.firstOrNull { it.key != row && middle in it.offset until it.offset + it.size }
-                                ?: return@detectDragGestures
-                            val from = rows.indexOf(row)
-                            val to = rows.indexOf(over.key as Int)
-                            rows = rows.toMutableList().apply { add(to, removeAt(from)) }
-                            // The row now sits where the other one was: keep it under the finger.
-                            offset += me.offset - over.offset
-                        },
-                        onDragEnd = {
-                            val to = rows.indexOf(row)
-                            dragged = null
-                            offset = 0f
-                            if (to != row) controls.move(row, to)
-                        },
-                        onDragCancel = {
-                            dragged = null
-                            offset = 0f
-                            rows = state.queue.indices.toList()
-                        },
-                    )
-                },
+                modifier = if (editable) Modifier.reorderRow(reorder, row).reorderActions(reorder, row) else Modifier,
+                handle = Modifier.reorderHandle(reorder, row),
                 onClick = { controls.jumpTo(row) },
                 onRemove = { controls.remove(row) },
             )

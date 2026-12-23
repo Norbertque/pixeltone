@@ -54,7 +54,8 @@ fun SearchScreen(
 ) {
     val results by vm.results.collectAsStateWithLifecycle()
     val query by vm.query.collectAsStateWithLifecycle()
-    SearchContent(query, results.takeIf { query.isNotBlank() }, vm::search, onAlbum, onArtist, onPlay)
+    // The results come a moment after the query: those of a blank one are the whole library.
+    SearchContent(query, results?.takeIf { query.isNotBlank() && it.query.isNotBlank() }, vm::search, onAlbum, onArtist, onPlay)
 }
 
 /** The Search tab: a field, then the tracks, albums and artists that match ([results] null before typing). */
@@ -69,9 +70,9 @@ fun SearchContent(
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 24.dp, end = 24.dp, top = 32.dp, bottom = 8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 32.dp, bottom = 8.dp)) {
                     Text(stringResource(R.string.search), style = MaterialTheme.typography.displayMedium, fontWeight = Emphasized)
                     TextField(
                         value = query,
@@ -108,7 +109,7 @@ fun SearchContent(
                 }
                 results.tracks.isEmpty() && results.albums.isEmpty() && results.artists.isEmpty() -> item {
                     Text(
-                        stringResource(R.string.no_results, query.trim()),
+                        stringResource(R.string.no_results, results.query.trim()),
                         Modifier.fillMaxWidth().padding(32.dp),
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

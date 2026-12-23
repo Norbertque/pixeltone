@@ -8,11 +8,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,12 +23,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -273,6 +282,7 @@ fun NowPlayingContent(
                     .fillMaxSize()
                     .graphicsLayer { translationY = shownPull * 0.4f }
                     .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .padding(padding),
             ) {
                 val entry = state.current
@@ -282,22 +292,19 @@ fun NowPlayingContent(
                     return@Column
                 }
                 val skip = rememberSkipSwipe(entry, controls::next, controls::previous)
-                Column(
-                    Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceEvenly,
-                ) {
+                val artwork: @Composable (Modifier) -> Unit = { modifier ->
                     Cover(
                         entry.cover,
-                        Modifier
-                            .weight(1f, fill = false)
+                        modifier
                             .aspectRatio(1f, matchHeightConstraintsFirst = true)
                             .skipGesture(skip)
                             .skipOffset(skip)
                             .shadow(24.dp, ShapeXlPlus, ambientColor = glow, spotColor = Color.Black.copy(alpha = 0.3f)),
                         ShapeXlPlus,
                     )
-                    Column(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                }
+                Stage(artwork) { low ->
+                    Column(Modifier.fillMaxWidth().padding(top = if (low) 8.dp else 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             entry.title,
                             style = MaterialTheme.typography.headlineMedium,
@@ -334,8 +341,8 @@ fun NowPlayingContent(
                             hint = null
                         }
                     }
-                    Controls(state, controls, onHint = { hint = Hint(it, (hint?.id ?: 0) + 1) })
-                    HintLine(hint)
+                    Controls(state, controls, low, onHint = { hint = Hint(it, (hint?.id ?: 0) + 1) })
+                    HintLine(hint, low)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (favourite != null) {
                             Extra(
@@ -361,6 +368,49 @@ fun NowPlayingContent(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * The cover and what's under it: one above the other; in a wide window (a phone on its side, a
+ * tablet) side by side; in a low one with a small cover, scrolling. What's under the cover is told
+ * whether the window is low, to take less room.
+ */
+@Composable
+private fun Stage(artwork: @Composable (Modifier) -> Unit, details: @Composable ColumnScope.(low: Boolean) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 8.dp)) {
+        val low = maxHeight < 440.dp
+        val scroll = rememberScrollState()
+        // Only where there's something to scroll to: a swipe down closes Now Playing.
+        val scrolling = Modifier.verticalScroll(scroll, enabled = scroll.maxValue > 0)
+        when {
+            maxWidth > maxHeight && maxWidth >= 560.dp -> Row(
+                horizontalArrangement = Arrangement.spacedBy(32.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) { artwork(Modifier) }
+                Column(
+                    Modifier.weight(1.2f).fillMaxHeight().then(scrolling),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) { details(low) }
+            }
+            low -> Column(
+                Modifier.fillMaxSize().then(scrolling),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                artwork(Modifier.size(160.dp))
+                details(true)
+            }
+            else -> Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                artwork(Modifier.weight(1f, fill = false))
+                details(false)
             }
         }
     }
@@ -499,7 +549,7 @@ private fun SeekBar(positionMs: Long, durationMs: Long, playing: Boolean, onSeek
 }
 
 @Composable
-private fun Controls(state: PlaybackState, controls: PlayerControls, onHint: (String) -> Unit) {
+private fun Controls(state: PlaybackState, controls: PlayerControls, low: Boolean, onHint: (String) -> Unit) {
     val shuffleHints = mapOf(true to stringResource(R.string.shuffle_on_hint), false to stringResource(R.string.shuffle_off_hint))
     val repeatHints = mapOf(
         Player.REPEAT_MODE_OFF to stringResource(R.string.repeat_off_hint),
@@ -515,17 +565,18 @@ private fun Controls(state: PlaybackState, controls: PlayerControls, onHint: (St
             controls.toggleShuffle()
             onHint(shuffleHints.getValue(!state.shuffle))
         }
-        FilledTonalIconButton(onClick = controls::previous, Modifier.size(width = 72.dp, height = 56.dp), shape = CircleShape) {
+        // The three in the middle give way on a narrow phone, so repeat keeps its place.
+        FilledTonalIconButton(onClick = controls::previous, Modifier.weight(1f, fill = false).size(width = 72.dp, height = 56.dp), shape = CircleShape) {
             Icon(Icons.Default.SkipPrevious, stringResource(R.string.previous), Modifier.size(28.dp))
         }
-        FilledIconButton(onClick = controls::toggle, Modifier.size(96.dp), shape = CircleShape) {
+        FilledIconButton(onClick = controls::toggle, Modifier.weight(1.4f, fill = false).padding(horizontal = 4.dp).widthIn(max = if (low) 72.dp else 96.dp).aspectRatio(1f), shape = CircleShape) {
             if (state.isPlaying) {
                 Icon(Icons.Default.Pause, stringResource(R.string.pause), Modifier.size(44.dp))
             } else {
                 Icon(Icons.Default.PlayArrow, stringResource(R.string.play), Modifier.size(44.dp))
             }
         }
-        FilledTonalIconButton(onClick = controls::next, Modifier.size(width = 72.dp, height = 56.dp), shape = CircleShape) {
+        FilledTonalIconButton(onClick = controls::next, Modifier.weight(1f, fill = false).size(width = 72.dp, height = 56.dp), shape = CircleShape) {
             Icon(Icons.Default.SkipNext, stringResource(R.string.next), Modifier.size(28.dp))
         }
         val (icon, label) = when (state.repeatMode) {
@@ -583,9 +634,9 @@ private fun Output(badge: String) {
 private data class Hint(val text: String, val id: Int)
 
 @Composable
-private fun HintLine(hint: Hint?) {
+private fun HintLine(hint: Hint?, low: Boolean) {
     // The line keeps its room without a hint, so the controls never jump.
-    Box(Modifier.fillMaxWidth().height(40.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().height(if (low) 24.dp else 40.dp), contentAlignment = Alignment.Center) {
         Crossfade(targetState = hint, label = "hint") { shown ->
             if (shown != null) {
                 Text(
@@ -593,7 +644,7 @@ private fun HintLine(hint: Hint?) {
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = if (low) 1 else 2,
                 )
             }
         }

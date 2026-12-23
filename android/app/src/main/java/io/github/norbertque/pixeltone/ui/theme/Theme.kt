@@ -6,9 +6,14 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+
+/** The colour the theme is made from, whatever the palette style made of it. */
+val LocalSeed = staticCompositionLocalOf { DEFAULT_SEED }
 
 /**
  * Pixeltone's theme: colours from [seed] (the playing album's cover, else Pixeltone's lilac) in
@@ -24,7 +29,9 @@ fun PixeltoneTheme(
 ) {
     val target = remember(seed, dark, style, contrast) { colorSchemeFor(seed ?: DEFAULT_SEED, dark, style, contrast) }
     // The shape scale is Material's own, as on Windows (4, 8, 12, 16, 28 px).
-    MaterialTheme(colorScheme = target.animated(), typography = PixeltoneTypography, content = content)
+    MaterialTheme(colorScheme = target.animated(), typography = PixeltoneTypography) {
+        CompositionLocalProvider(LocalSeed provides (seed ?: DEFAULT_SEED), content = content)
+    }
 }
 
 /** Every role eases to its new colour over 700 ms, like the Windows theme. */

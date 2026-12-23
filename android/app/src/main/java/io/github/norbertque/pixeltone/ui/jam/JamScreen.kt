@@ -268,7 +268,7 @@ fun JamContent(
             if (owner != null) ownerSection(owner)
             item { NowPlayingCard(state, playing, coverOf, canPlay, onCommand) }
             if (uploads.active) item { UploadCard(uploads) }
-            item { SectionTitle(stringResource(R.string.jam_up_next)) }
+            item { SectionTitle(stringResource(R.string.jam_queue)) }
             items(upNext, key = { it.id }) { row ->
                 val mayChange = owner != null ||
                     (me != null && row.guestId == me.guestId && me.permissions.changeOwnTracks)

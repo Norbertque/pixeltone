@@ -68,11 +68,13 @@ data class FolderEntry(val path: String, val name: String, val tracks: Int)
 /** A folder of the library: its folders, then its own tracks (by file name). */
 data class FolderListing(val path: String, val name: String, val folders: List<FolderEntry>, val tracks: List<Track>)
 
+/** What matches [query]; everything, when that's blank. */
 data class SearchResult(
     val tracks: List<Track>,
     val albums: List<Album>,
     val artists: List<Artist>,
     val genres: List<Genre> = emptyList(),
+    val query: String = "",
 )
 
 /**
@@ -235,13 +237,14 @@ class LibraryIndex(
     /** Everything whose words contain every word of [query], ignoring case and accents. */
     fun search(query: String): SearchResult {
         val words = fold(query).split(WHITESPACE).filter(String::isNotEmpty)
-        if (words.isEmpty()) return SearchResult(tracks, albums, artists, genres)
+        if (words.isEmpty()) return SearchResult(tracks, albums, artists, genres, query)
         fun List<String>.matching() = indices.filter { i -> words.all { it in this[i] } }
         return SearchResult(
             tracks = trackText.matching().map(tracks::get),
             albums = albumText.matching().map(albums::get),
             artists = artistText.matching().map(artists::get),
             genres = genreText.matching().map(genres::get),
+            query = query,
         )
     }
 

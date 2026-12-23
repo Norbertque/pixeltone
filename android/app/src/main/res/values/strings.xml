@@ -40,6 +40,8 @@
     <string name="shuffle_on_hint">Shuffle on: random order</string>
     <string name="shuffle_off_hint">Shuffle off: queue order</string>
     <string name="move">Move</string>
+    <string name="move_up">Move up</string>
+    <string name="move_down">Move down</string>
     <string name="remove_from_queue">Remove from queue</string>
 
     <string name="play_on">Play on</string>
@@ -119,7 +121,7 @@
     <string name="jam_perm_playback">Control playback</string>
     <string name="jam_perm_playback_text">Play, pause, skip and seek</string>
     <string name="jam_nothing_playing">Nothing is playing.</string>
-    <string name="jam_up_next">Up next</string>
+    <string name="jam_queue">Next in the queue</string>
     <string name="jam_add_tracks">Add tracks</string>
     <string name="jam_sending">Sending %1$d of %2$d: %3$s</string>
     <string name="jam_reconnecting">Reconnecting…</string>
@@ -196,6 +198,8 @@
     <string name="rename_playlist">Rename playlist</string>
     <string name="delete_playlist">Delete playlist</string>
     <string name="playlist_empty">Add tracks with a long press on a track, or from an album.</string>
+    <string name="delete_playlist_text">Delete “%1$s”? The tracks stay in your library.</string>
+    <string name="delete">Delete</string>
     <string name="playlist_gone">This playlist was deleted.</string>
     <string name="not_on_phone">Not on this phone any more</string>
     <string name="remove_from_list">Remove</string>
@@ -367,7 +371,7 @@
     <string name="seconds_short">%1$d s</string>
     <string name="read_library_again">Read the library again</string>
     <string name="read_library_again_text">Picks up music Android hasn’t told Pixeltone about yet.</string>
-    <string name="read_library_again_done">Reading it again…</string>
+    <string name="reading_library_again">Reading it again…</string>
     <string name="artist_pictures">Artist pictures</string>
     <string name="artist_pictures_text">Show pictures of the artists in your library, from Deezer (deezer.com). An artist’s name is sent with a few of their album and track titles, so a namesake isn’t mistaken for them; what’s found is kept on this phone. Turning this off removes them again.</string>
     <string name="artist_separators">Artist separators</string>

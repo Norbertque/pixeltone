@@ -1,5 +1,6 @@
 package io.github.norbertque.pixeltone.ui.home
 
+import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,17 +29,18 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -51,13 +53,21 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.norbertque.pixeltone.PixeltoneApp
 import io.github.norbertque.pixeltone.R
 import io.github.norbertque.pixeltone.library.Album
 import io.github.norbertque.pixeltone.library.Artist
-import io.github.norbertque.pixeltone.library.Track
+import io.github.norbertque.pixeltone.library.LibraryIndex
+import io.github.norbertque.pixeltone.library.Listen
 import io.github.norbertque.pixeltone.library.Mix
+import io.github.norbertque.pixeltone.library.Mixes
+import io.github.norbertque.pixeltone.library.Track
 import io.github.norbertque.pixeltone.library.listeningStats
 import io.github.norbertque.pixeltone.library.recentlyAdded
 import io.github.norbertque.pixeltone.library.recentlyPlayedAlbums
@@ -71,7 +81,12 @@ import io.github.norbertque.pixeltone.ui.stats.listeningTime
 import io.github.norbertque.pixeltone.ui.theme.Emphasized
 import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
 
 /** What Home shows, worked out from the library and the history. */
 data class HomeData(
@@ -88,6 +103,36 @@ data class HomeData(
     val genreMixes: List<Mix> = emptyList(),
 )
 
+/** Works out what Home shows, and keeps it while another page is on: coming back finds Home as it was. */
+class HomeViewModel(app: Application) : AndroidViewModel(app) {
+    val data: StateFlow<HomeData?> = with(app as PixeltoneApp) {
+        combine(library.index.filterNotNull(), history.listens.filterNotNull(), mixes.filterNotNull(), ::homeData)
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    }
+}
+
+private fun homeData(library: LibraryIndex, heard: List<Listen>, mixes: Mixes): HomeData {
+    val month = Calendar.getInstance().apply {
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+    }.timeInMillis
+    return HomeData(
+        tracks = library.tracks.size,
+        albums = library.albums.size,
+        artists = library.artists.size,
+        durationMs = library.tracks.sumOf { it.durationMs },
+        mix = mixes.daily.tracks,
+        monthMs = listeningStats(heard, since = month).heardMs,
+        recentlyPlayed = recentlyPlayedAlbums(library, heard),
+        topArtists = topArtists(library, heard, since = month),
+        recentlyAdded = recentlyAdded(library),
+        genreMixes = mixes.genres,
+    )
+}
+
 @Composable
 fun HomeScreen(
     app: PixeltoneApp,
@@ -97,41 +142,16 @@ fun HomeScreen(
     onStats: () -> Unit,
     onSettings: () -> Unit,
     onMix: (String) -> Unit,
+    vm: HomeViewModel = viewModel(),
 ) {
-    val index by app.library.index.collectAsStateWithLifecycle()
-    val listens by app.history.listens.collectAsStateWithLifecycle()
-    val mixes by app.mixes.collectAsStateWithLifecycle()
-    val data by produceState<HomeData?>(null, index, listens, mixes) {
-        val library = index ?: return@produceState
-        val made = mixes ?: return@produceState
-        val heard = listens ?: return@produceState
-        value = withContext(Dispatchers.Default) {
-            val now = System.currentTimeMillis()
-            val month = Calendar.getInstance().apply {
-                set(Calendar.DAY_OF_MONTH, 1)
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-            }.timeInMillis
-            HomeData(
-                tracks = library.tracks.size,
-                albums = library.albums.size,
-                artists = library.artists.size,
-                durationMs = library.tracks.sumOf { it.durationMs },
-                mix = made.daily.tracks,
-                monthMs = listeningStats(heard, since = month).heardMs,
-                recentlyPlayed = recentlyPlayedAlbums(library, heard),
-                topArtists = topArtists(library, heard, since = month),
-                recentlyAdded = recentlyAdded(library),
-                genreMixes = made.genres,
-            )
-        }
-    }
-    val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+    val data by vm.data.collectAsStateWithLifecycle()
+    // Read again when the app comes back: it may have been left open since last evening.
+    var hour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
     HomeContent(
         data = data,
         hour = hour,
-        onShuffleAll = { index?.tracks?.takeIf { it.isNotEmpty() }?.let(app.player::shuffle) },
+        onShuffleAll = { app.library.index.value?.tracks?.takeIf { it.isNotEmpty() }?.let(app.player::shuffle) },
         onMix = { data?.mix?.takeIf { it.isNotEmpty() }?.let { app.player.play(it, 0) } },
         onAlbum = onAlbum,
         onArtist = onArtist,
@@ -166,9 +186,9 @@ fun HomeContent(
         },
     )
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 24.dp, end = 8.dp, top = 24.dp)) {
+                Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp, top = 24.dp)) {
                     Row(verticalAlignment = Alignment.Top) {
                         Text(
                             greeting,

@@ -32,6 +32,7 @@ class MediaStoreLibrary(private val context: Context, settings: LibrarySettings)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val changes = Channel<Unit>(Channel.CONFLATED)
     private val read = MutableStateFlow<List<Track>?>(null)
+    private val busy = MutableStateFlow(false)
     private var started = false
 
     /** Every audio file MediaStore lists as music, left-out ones too; null until the first read is done. */
@@ -45,8 +46,12 @@ class MediaStoreLibrary(private val context: Context, settings: LibrarySettings)
             .flowOn(Dispatchers.Default)
             .stateIn(scope, SharingStarted.Eagerly, null)
 
+    /** While MediaStore is read. */
+    val reading: StateFlow<Boolean> = busy.asStateFlow()
+
     /** Reads MediaStore again (after files were added without MediaStore saying so). */
     fun refresh() {
+        busy.value = true
         changes.trySend(Unit)
     }
 
@@ -67,7 +72,9 @@ class MediaStoreLibrary(private val context: Context, settings: LibrarySettings)
         changes.trySend(Unit)
         scope.launch {
             for (change in changes) {
+                busy.value = true
                 read.value = readTracks()
+                busy.value = false
                 // MediaStore reports changes in bursts while it scans: read at most once a second.
                 delay(1_000)
             }

@@ -3,7 +3,6 @@ package io.github.norbertque.pixeltone.ui.settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.DropdownMenu
@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.norbertque.pixeltone.PixeltoneApp
 import io.github.norbertque.pixeltone.R
@@ -177,13 +179,21 @@ private fun EqualiserBands(eq: EqSettings, onChange: (EqSettings) -> Unit) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        val fitting = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = MaterialTheme.typography.labelSmall.fontSize)
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {
             EQ_BANDS.forEachIndexed { band, hz ->
                 val db = eq.gainsDb.getOrElse(band) { 0f }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(formatBandDb(db), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Of one width each, their texts made to fit: large fonts would push the last bands off the page.
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        formatBandDb(db),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        autoSize = fitting,
+                    )
                     BandSlider(db, label = "${bandName(hz)} Hz") { onChange(eq.copy(enabled = true).withBand(band, it)) }
-                    Text(bandName(hz), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+                    Text(bandName(hz), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, maxLines = 1, autoSize = fitting)
                 }
             }
         }
@@ -214,6 +224,8 @@ private fun BandSlider(db: Float, label: String, onChange: (Float) -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
     val track = MaterialTheme.colorScheme.secondaryContainer
     val pad = 10.dp
+    // The gestures outlive a composition: with its own [onChange] they'd put the other bands back.
+    val change by rememberUpdatedState(onChange)
     fun at(y: Float, height: Float, padPx: Float): Float {
         val fraction = 1f - ((y - padPx) / (height - 2 * padPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
         return round((fraction * 2 * EQ_MAX_DB - EQ_MAX_DB) * 2) / 2
@@ -233,13 +245,13 @@ private fun BandSlider(db: Float, label: String, onChange: (Float) -> Unit) {
             }
             .pointerInput(Unit) {
                 val padPx = pad.toPx()
-                detectTapGestures(onDoubleTap = { onChange(0f) }, onTap = { onChange(at(it.y, size.height.toFloat(), padPx)) })
+                detectTapGestures(onDoubleTap = { change(0f) }, onTap = { change(at(it.y, size.height.toFloat(), padPx)) })
             }
             .pointerInput(Unit) {
                 val padPx = pad.toPx()
-                detectVerticalDragGestures { change, _ ->
-                    change.consume()
-                    onChange(at(change.position.y, size.height.toFloat(), padPx))
+                detectVerticalDragGestures { pointer, _ ->
+                    pointer.consume()
+                    change(at(pointer.position.y, size.height.toFloat(), padPx))
                 }
             },
     ) {

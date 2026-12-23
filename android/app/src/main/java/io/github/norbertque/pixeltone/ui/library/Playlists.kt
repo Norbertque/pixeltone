@@ -25,13 +25,17 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -64,6 +68,10 @@ fun PlaylistsTab(
     val shownMixes = mixes?.all.orEmpty()
         .map { it to mixName(it) }
         .filter { (mix, name) -> mix.tracks.isNotEmpty() && words.all { it in fold(name) } }
+    if (words.isNotEmpty() && shown.isEmpty() && shownMixes.isEmpty()) {
+        NoMatch(query)
+        return
+    }
     LazyColumn(Modifier.fillMaxSize()) {
         if (words.isEmpty()) {
             item {
@@ -153,6 +161,7 @@ fun AddToPlaylistDialog(
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.new_playlist)) },
                         leadingContent = { Tile(Icons.Default.Add) },
+                        colors = sheetRow(),
                         modifier = Modifier.clickable(onClick = onNew),
                     )
                 }
@@ -163,6 +172,7 @@ fun AddToPlaylistDialog(
                             Text(pluralStringResource(R.plurals.tracks_count, playlist.tracks.size, playlist.tracks.size))
                         },
                         leadingContent = { Tile(Icons.AutoMirrored.Filled.QueueMusic) },
+                        colors = sheetRow(),
                         modifier = Modifier.clickable { onPick(playlist.id) },
                     )
                 }
@@ -178,6 +188,8 @@ fun AddToPlaylistDialog(
 fun NameDialog(title: String, initial: String, confirm: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(initial) }
     val done = { if (name.isNotBlank()) onConfirm(name.trim()) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -190,7 +202,7 @@ fun NameDialog(title: String, initial: String, confirm: String, onConfirm: (Stri
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { done() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
             }
         },

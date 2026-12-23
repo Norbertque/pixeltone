@@ -90,12 +90,14 @@ fun LibrarySettingsScreen(app: PixeltoneApp, onBack: () -> Unit) {
     val separators by settings.artistSeparators.collectAsStateWithLifecycle()
     val pictures by app.artistPictures.enabled.collectAsStateWithLifecycle()
     val folders = remember(all) { libraryFolders(all.orEmpty()) }
+    val reading by app.library.reading.collectAsStateWithLifecycle()
     LibrarySettingsContent(
         shortestMs = shortest,
         onShortest = settings::setShortest,
         folders = folders,
         hidden = hidden,
         onHidden = settings::setHidden,
+        reading = reading,
         onRefresh = app.library::refresh,
         onBack = onBack,
         separators = separators,
@@ -114,12 +116,14 @@ fun LibrarySettingsContent(
     onHidden: (String, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    /** The library is being read. */
+    reading: Boolean = false,
     separators: List<String> = DEFAULT_ARTIST_SEPARATORS,
     onSeparators: (List<String>) -> Unit = {},
     artistPictures: Boolean = true,
     onArtistPictures: (Boolean) -> Unit = {},
 ) {
-    var refreshed by remember { mutableStateOf(false) }
+    var refreshed by rememberSaveable { mutableStateOf(false) }
     SettingsScaffold(stringResource(R.string.library), onBack) {
         item {
             ChoiceRow(
@@ -133,7 +137,16 @@ fun LibrarySettingsContent(
         item {
             ListItem(
                 headlineContent = { Text(stringResource(R.string.read_library_again)) },
-                supportingContent = { Text(stringResource(if (refreshed) R.string.read_library_again_done else R.string.read_library_again_text)) },
+                supportingContent = {
+                    val found = folders.sumOf(LibraryFolder::tracks)
+                    Text(
+                        when {
+                            !refreshed -> stringResource(R.string.read_library_again_text)
+                            reading -> stringResource(R.string.reading_library_again)
+                            else -> pluralStringResource(R.plurals.tracks_count, found, found)
+                        },
+                    )
+                },
                 modifier = Modifier.clickable {
                     onRefresh()
                     refreshed = true
@@ -242,7 +255,7 @@ fun PcsScreen(app: PixeltoneApp, onBack: () -> Unit) {
 /** The PCs this phone paired with; each can be forgotten. */
 @Composable
 fun PcsContent(pcs: List<PairedPc>, onForget: (PairedPc) -> Unit, onBack: () -> Unit) {
-    var forgetting by remember { mutableStateOf<PairedPc?>(null) }
+    var forgetting by rememberSaveable { mutableStateOf<String?>(null) }
     SettingsScaffold(stringResource(R.string.your_pcs), onBack) {
         if (pcs.isEmpty()) {
             item {
@@ -259,11 +272,11 @@ fun PcsContent(pcs: List<PairedPc>, onForget: (PairedPc) -> Unit, onBack: () -> 
                 headlineContent = { Text(pc.name) },
                 supportingContent = { Text("${pc.host}:${pc.port}") },
                 leadingContent = { Icon(Icons.Default.Computer, null) },
-                trailingContent = { TextButton(onClick = { forgetting = pc }) { Text(stringResource(R.string.forget)) } },
+                trailingContent = { TextButton(onClick = { forgetting = pc.id }) { Text(stringResource(R.string.forget)) } },
             )
         }
     }
-    forgetting?.let { pc ->
+    pcs.firstOrNull { it.id == forgetting }?.let { pc ->
         AlertDialog(
             onDismissRequest = { forgetting = null },
             title = { Text(stringResource(R.string.forget_pc, pc.name)) },

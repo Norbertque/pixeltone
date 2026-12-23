@@ -2,6 +2,7 @@ package io.github.norbertque.pixeltone.ui.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,38 +11,38 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Colorize
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import java.util.Locale
-import androidx.compose.foundation.layout.height
-import androidx.compose.material.icons.filled.Colorize
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.AlertDialog
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,10 +55,12 @@ import io.github.norbertque.pixeltone.PixeltoneApp
 import io.github.norbertque.pixeltone.R
 import io.github.norbertque.pixeltone.ui.theme.Appearance
 import io.github.norbertque.pixeltone.ui.theme.ColorSource
+import io.github.norbertque.pixeltone.ui.theme.LocalSeed
 import io.github.norbertque.pixeltone.ui.theme.PaletteStyle
 import io.github.norbertque.pixeltone.ui.theme.SEED_PRESETS
 import io.github.norbertque.pixeltone.ui.theme.ThemeMode
 import io.github.norbertque.pixeltone.ui.theme.dynamicScheme
+import java.util.Locale
 
 @Composable
 fun AppearanceScreen(app: PixeltoneApp, onBack: () -> Unit) {
@@ -132,7 +135,7 @@ private fun Swatches(look: Appearance, onPick: (Int) -> Unit) {
             // Any other colour, as Windows' colour picker gives: the circle shows it once chosen.
             val custom = SEED_PRESETS.none { it.second == look.seed }
             val customLabel = stringResource(R.string.custom_colour)
-            var choosing by remember { mutableStateOf(false) }
+            var choosing by rememberSaveable { mutableStateOf(false) }
             Box(
                 Modifier
                     .size(48.dp)
@@ -174,16 +177,16 @@ internal fun hexOf(colour: Int): String = String.format(Locale.ROOT, "#%06X", co
 @Composable
 private fun CustomColourDialog(initial: Int, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
     val start = remember(initial) { FloatArray(3).also { android.graphics.Color.colorToHSV(initial, it) } }
-    var hue by remember { mutableFloatStateOf(start[0]) }
-    var saturation by remember { mutableFloatStateOf(start[1]) }
-    var value by remember { mutableFloatStateOf(start[2].coerceAtLeast(0.4f)) }
+    var hue by rememberSaveable { mutableFloatStateOf(start[0]) }
+    var saturation by rememberSaveable { mutableFloatStateOf(start[1]) }
+    var value by rememberSaveable { mutableFloatStateOf(start[2].coerceAtLeast(0.4f)) }
     val colour = android.graphics.Color.HSVToColor(floatArrayOf(hue, saturation, value))
-    var typed by remember { mutableStateOf(hexOf(initial)) }
+    var typed by rememberSaveable { mutableStateOf(hexOf(initial)) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.custom_colour)) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Box(Modifier.fillMaxWidth().height(56.dp).clip(MaterialTheme.shapes.large).background(Color(colour)))
                 Text(stringResource(R.string.hue), Modifier.padding(top = 16.dp), style = MaterialTheme.typography.labelLarge)
                 Slider(
@@ -228,8 +231,8 @@ private fun CustomColourDialog(initial: Int, onPick: (Int) -> Unit, onDismiss: (
 @Composable
 private fun Styles(look: Appearance, onPick: (PaletteStyle) -> Unit) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    // What plays gives the colours now, so the previews start from the theme's own primary.
-    val seed = MaterialTheme.colorScheme.primary.toArgb()
+    // What plays may give the colours now, so not always the one chosen here.
+    val seed = LocalSeed.current
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
         Text(stringResource(R.string.palette_style), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyLarge)
         Text(
@@ -244,8 +247,8 @@ private fun Styles(look: Appearance, onPick: (PaletteStyle) -> Unit) {
         ) {
             PaletteStyle.entries.forEach { style ->
                 val chosen = style == look.style
-                val colors = remember(style, seed, dark) {
-                    val scheme = dynamicScheme(seed, dark, style)
+                val colors = remember(style, seed, dark, look.contrast) {
+                    val scheme = dynamicScheme(seed, dark, style, look.contrast)
                     val roles = MaterialDynamicColors()
                     listOf(roles.primary(), roles.secondaryContainer(), roles.tertiary()).map { Color(it.getArgb(scheme)) }
                 }
@@ -259,7 +262,10 @@ private fun Styles(look: Appearance, onPick: (PaletteStyle) -> Unit) {
                 ) {
                     Column(Modifier.padding(vertical = 12.dp, horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                            colors.forEach { Box(Modifier.size(24.dp).clip(CircleShape).background(it)) }
+                            colors.forEach {
+                                // The outline sets it off from a card of the same colour.
+                                Box(Modifier.size(24.dp).clip(CircleShape).background(it).border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape))
+                            }
                         }
                         Text(
                             stringResource(styleName(style)),

@@ -6,8 +6,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.DisposableEffect
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -18,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,22 +25,33 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,49 +65,58 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import io.github.norbertque.pixeltone.BuildConfig
 import io.github.norbertque.pixeltone.PixeltoneApp
 import io.github.norbertque.pixeltone.R
 import io.github.norbertque.pixeltone.library.AUDIO_PERMISSION
-import io.github.norbertque.pixeltone.library.mayReadAudio
-import io.github.norbertque.pixeltone.remote.PcJam
-import io.github.norbertque.pixeltone.ui.jam.GuestJamScreen
-import io.github.norbertque.pixeltone.ui.jam.OwnerJamScreen
 import io.github.norbertque.pixeltone.library.Track
 import io.github.norbertque.pixeltone.library.albumKey
+import io.github.norbertque.pixeltone.library.mayReadAudio
+import io.github.norbertque.pixeltone.playback.soundEffects
+import io.github.norbertque.pixeltone.remote.PcJam
+import io.github.norbertque.pixeltone.ui.home.HomeScreen
+import io.github.norbertque.pixeltone.ui.jam.GuestJamScreen
+import io.github.norbertque.pixeltone.ui.jam.OwnerJamScreen
+import io.github.norbertque.pixeltone.ui.library.ALBUMS_TAB
 import io.github.norbertque.pixeltone.ui.library.AddToPlaylistDialog
 import io.github.norbertque.pixeltone.ui.library.AlbumScreen
+import io.github.norbertque.pixeltone.ui.library.ArtistScreen
 import io.github.norbertque.pixeltone.ui.library.FolderScreen
 import io.github.norbertque.pixeltone.ui.library.GenreScreen
-import io.github.norbertque.pixeltone.ui.library.MixScreen
+import io.github.norbertque.pixeltone.ui.library.LibraryScreen
 import io.github.norbertque.pixeltone.ui.library.ListAction
 import io.github.norbertque.pixeltone.ui.library.ListMenu
 import io.github.norbertque.pixeltone.ui.library.LocalAddToPlaylist
 import io.github.norbertque.pixeltone.ui.library.LocalArtistPictures
 import io.github.norbertque.pixeltone.ui.library.LocalListMenu
-import io.github.norbertque.pixeltone.ui.library.TrackList
 import io.github.norbertque.pixeltone.ui.library.LocalTrackMenu
+import io.github.norbertque.pixeltone.ui.library.MixScreen
 import io.github.norbertque.pixeltone.ui.library.NameDialog
 import io.github.norbertque.pixeltone.ui.library.PlaylistScreen
 import io.github.norbertque.pixeltone.ui.library.TrackAction
+import io.github.norbertque.pixeltone.ui.library.TrackList
 import io.github.norbertque.pixeltone.ui.library.TrackMenu
-import io.github.norbertque.pixeltone.ui.library.ArtistScreen
-import io.github.norbertque.pixeltone.ui.library.LibraryScreen
+import io.github.norbertque.pixeltone.ui.lyrics.LyricsBody
+import io.github.norbertque.pixeltone.ui.lyrics.rememberLyricsNow
 import io.github.norbertque.pixeltone.ui.player.MiniPlayer
 import io.github.norbertque.pixeltone.ui.player.NowPlayingPanel
 import io.github.norbertque.pixeltone.ui.player.NowPlayingScreen
-import io.github.norbertque.pixeltone.playback.soundEffects
 import io.github.norbertque.pixeltone.ui.player.SleepSheet
 import io.github.norbertque.pixeltone.ui.remote.PlayOnSheet
-import io.github.norbertque.pixeltone.ui.lyrics.LyricsBody
-import io.github.norbertque.pixeltone.ui.lyrics.rememberLyricsNow
+import io.github.norbertque.pixeltone.ui.search.SearchScreen
 import io.github.norbertque.pixeltone.ui.settings.AboutScreen
 import io.github.norbertque.pixeltone.ui.settings.AppearanceScreen
 import io.github.norbertque.pixeltone.ui.settings.LibrarySettingsScreen
@@ -109,32 +128,17 @@ import io.github.norbertque.pixeltone.ui.settings.SettingsPage
 import io.github.norbertque.pixeltone.ui.settings.SoundScreen
 import io.github.norbertque.pixeltone.ui.settings.UpdatesScreen
 import io.github.norbertque.pixeltone.ui.settings.UsbSettingsScreen
-import io.github.norbertque.pixeltone.ui.home.HomeScreen
-import io.github.norbertque.pixeltone.ui.search.SearchScreen
+import io.github.norbertque.pixeltone.ui.stats.StatsScreen
 import io.github.norbertque.pixeltone.ui.theme.ColorSource
 import io.github.norbertque.pixeltone.ui.theme.PixeltoneTheme
 import io.github.norbertque.pixeltone.ui.theme.ThemeMode
 import io.github.norbertque.pixeltone.ui.theme.seedOf
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.core.graphics.drawable.toBitmap
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import io.github.norbertque.pixeltone.ui.stats.StatsScreen
 import io.github.norbertque.pixeltone.usb.usbBadge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-private const val HOME = "home"
-private const val SEARCH = "search"
-private const val LIBRARY = "library"
 private const val NOW_PLAYING = "now-playing"
 private const val JAM = "jam"
 private const val SETTINGS = "settings"
@@ -179,7 +183,8 @@ private fun rememberCoverSeed(app: PixeltoneApp, enabled: Boolean): Int? {
     val context = LocalContext.current
     val playback by app.player.state.collectAsStateWithLifecycle()
     val cover = playback.current?.cover?.takeIf { enabled }
-    var seed by remember { mutableStateOf<Int?>(null) }
+    // Kept over a rotation, or the app would flash its own lilac until the cover is measured again.
+    var seed by rememberSaveable { mutableStateOf<Int?>(null) }
     LaunchedEffect(cover) {
         if (cover == null) {
             seed = null
@@ -240,20 +245,24 @@ private fun Navigation() {
     val sound by app.sound.sound.collectAsStateWithLifecycle()
     val playingTags by app.sound.playingTags.collectAsStateWithLifecycle()
     var choosing by rememberSaveable { mutableStateOf(false) }
-    /** The track whose menu is open; tracks waiting for a playlist; a new playlist's tracks. */
-    var menuFor by remember { mutableStateOf<Track?>(null) }
-    var adding by remember { mutableStateOf<List<Track>?>(null) }
-    var naming by remember { mutableStateOf<List<Track>?>(null) }
-    var listMenuFor by remember { mutableStateOf<TrackList?>(null) }
-    var sleeping by remember { mutableStateOf(false) }
+    val open = viewModel<OpenMenus>()
+    var sleeping by rememberSaveable { mutableStateOf(false) }
+    // The Library's tab, here because Home opens it on Albums.
+    var libraryTab by rememberSaveable { mutableIntStateOf(0) }
     val sleep by app.sleep.state.collectAsStateWithLifecycle()
     val messages = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
-    LaunchedEffect(Unit) { remote.connection.errors.collect { messages.showSnackbar(it) } }
+    // The newest message takes the last one's place, unless that one asks something.
+    fun say(text: String) {
+        messages.currentSnackbarData?.takeIf { it.visuals.actionLabel == null }?.dismiss()
+        scope.launch { messages.showSnackbar(text) }
+    }
+    LaunchedEffect(Unit) { merge(remote.connection.errors, app.playbackErrors).collect(::say) }
     val nav = rememberNavController()
     JamNews(onPc?.jam, messages, onOpen = { nav.navigate(JAM) { launchSingleTop = true } })
-    val route = nav.currentBackStackEntryAsState().value?.destination?.route
+    val top by nav.currentBackStackEntryAsState()
+    val tab = remember(top) { nav.tab() }
     // Until Now Playing has slid away, the bars stay hidden under it.
     val shown by nav.visibleEntries.collectAsStateWithLifecycle()
     val bars = shown.none { it.destination.route in FULL_SCREEN }
@@ -261,16 +270,17 @@ private fun Navigation() {
     val playingTrack = playback.current?.trackId?.takeIf { onPc == null && it >= 0 }?.let { index?.track(it) }
     // Play next and Add to queue say so, as nothing on screen changes.
     fun queued(next: Boolean, what: String) {
-        scope.launch { messages.showSnackbar(resources.getString(if (next) R.string.queued_next else R.string.queued, what)) }
+        say(resources.getString(if (next) R.string.queued_next else R.string.queued, what))
     }
     CompositionLocalProvider(
-        LocalTrackMenu provides { menuFor = it },
-        LocalAddToPlaylist provides { adding = it },
-        LocalListMenu provides { listMenuFor = it },
+        LocalTrackMenu provides { open.trackMenu = it },
+        LocalAddToPlaylist provides { open.adding = it },
+        LocalListMenu provides { open.listMenu = it },
         LocalArtistPictures provides artistPictures,
     ) {
         Scaffold(
-            snackbarHost = { SnackbarHost(messages) },
+            // Without the bars under it, a message has to keep clear of the navigation bar itself.
+            snackbarHost = { SnackbarHost(messages, if (bars) Modifier else Modifier.navigationBarsPadding()) },
             bottomBar = {
                 AnimatedVisibility(bars, enter = slideInVertically { it } + fadeIn(), exit = ExitTransition.None) {
                     Column {
@@ -285,13 +295,7 @@ private fun Navigation() {
                                 onPrevious = player::previous,
                             )
                         }
-                        BottomNavigation(route) { target ->
-                            nav.navigate(target) {
-                                popUpTo(HOME) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
+                        BottomNavigation(tab, onGo = nav::openTab)
                     }
                 }
             },
@@ -301,7 +305,8 @@ private fun Navigation() {
             NavHost(
                 nav,
                 startDestination = HOME,
-                modifier = Modifier.padding(padding).consumeWindowInsets(padding),
+                // The window is edge to edge: a keyboard covers what doesn't make room for it.
+                modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
                 enterTransition = { fadeIn(tween(FADE_MS)) },
                 // Now Playing slides up over the screen it was opened from, and back down to it.
                 exitTransition = {
@@ -310,120 +315,103 @@ private fun Navigation() {
                 popEnterTransition = { if (initialState.destination.route == NOW_PLAYING) EnterTransition.None else fadeIn(tween(FADE_MS)) },
                 popExitTransition = { fadeOut(tween(FADE_MS)) },
             ) {
-                composable(HOME) {
+                page(nav, HOME) { page ->
                     HomeScreen(
                         app,
-                        onAlbum = { nav.navigate("album/${Uri.encode(it)}") },
-                        onArtist = { nav.navigate("artist/${Uri.encode(it)}") },
-                        onAlbums = { nav.navigate(LIBRARY) },
-                        onStats = { nav.navigate(STATS) },
-                        onSettings = { nav.navigate(SETTINGS) },
-                        onMix = { nav.navigate("mix/${Uri.encode(it)}") },
+                        onAlbum = page::openAlbum,
+                        onArtist = page::openArtist,
+                        onAlbums = {
+                            libraryTab = ALBUMS_TAB
+                            nav.openTab(LIBRARY)
+                            // Not to a page that was left open there.
+                            nav.popBackStack(LIBRARY, inclusive = false)
+                        },
+                        onStats = { page.open(STATS) },
+                        onSettings = { page.open(SETTINGS) },
+                        onMix = page::openMix,
                     )
                 }
-                composable(SEARCH) {
-                    SearchScreen(
-                        onAlbum = { nav.navigate("album/${Uri.encode(it)}") },
-                        onArtist = { nav.navigate("artist/${Uri.encode(it)}") },
-                        onPlay = player::play,
-                    )
+                page(nav, SEARCH) { page ->
+                    SearchScreen(onAlbum = page::openAlbum, onArtist = page::openArtist, onPlay = player::play)
                 }
-                composable(LIBRARY) {
+                page(nav, LIBRARY) { page ->
                     LibraryScreen(
-                        onAlbum = { nav.navigate("album/${Uri.encode(it)}") },
-                        onArtist = { nav.navigate("artist/${Uri.encode(it)}") },
+                        tab = libraryTab,
+                        onTab = { libraryTab = it },
+                        onAlbum = page::openAlbum,
+                        onArtist = page::openArtist,
                         onPlay = player::play,
                         onPlayOn = { choosing = true },
-                        onSettings = { nav.navigate(SETTINGS) },
+                        onSettings = { page.open(SETTINGS) },
                         lists = lists,
-                        onFavourites = { nav.navigate(FAVOURITES) },
-                        onPlaylist = { nav.navigate("playlist/$it") },
-                        onNewPlaylist = { naming = emptyList() },
-                        onStats = { nav.navigate(STATS) },
-                        onGenre = { nav.navigate("genre/${Uri.encode(it)}") },
+                        onFavourites = { page.open(FAVOURITES) },
+                        onPlaylist = { page.open("playlist/$it") },
+                        onNewPlaylist = { open.naming = emptyList() },
+                        onStats = { page.open(STATS) },
+                        onGenre = { page.open("genre/${Uri.encode(it)}") },
                         mixes = mixes,
-                        onMix = { nav.navigate("mix/${Uri.encode(it)}") },
-                        onFolder = { nav.navigate("folder/${Uri.encode(it)}") },
+                        onMix = page::openMix,
+                        onFolder = page::openFolder,
                     )
                 }
-                composable("folder/{path}") { entry ->
-                    FolderScreen(
-                        path = entry.arguments?.getString("path").orEmpty(),
-                        onBack = { nav.popBackStack() },
-                        onFolder = { nav.navigate("folder/${Uri.encode(it)}") },
-                        onPlay = player::play,
-                    )
+                page(nav, "folder/{path}") { page ->
+                    FolderScreen(path = page.argument("path"), onBack = page::back, onFolder = page::openFolder, onPlay = player::play)
                 }
-                composable("genre/{key}") { entry ->
+                page(nav, "genre/{key}") { page ->
                     GenreScreen(
-                        key = entry.arguments?.getString("key").orEmpty(),
-                        onBack = { nav.popBackStack() },
-                        onAlbum = { nav.navigate("album/${Uri.encode(it)}") },
+                        key = page.argument("key"),
+                        onBack = page::back,
+                        onAlbum = page::openAlbum,
                         onPlay = player::play,
                         onShuffle = player::shuffle,
                     )
                 }
-                composable("mix/{key}") { entry ->
-                    MixScreen(app, key = entry.arguments?.getString("key").orEmpty(), onBack = { nav.popBackStack() })
-                }
-                composable(STATS) {
-                    StatsScreen(app, onBack = { nav.popBackStack() })
-                }
-                composable(FAVOURITES) {
-                    PlaylistScreen(app, id = null, onBack = { nav.popBackStack() })
-                }
-                composable("playlist/{id}") { entry ->
-                    PlaylistScreen(app, id = entry.arguments?.getString("id")?.toLongOrNull() ?: -1L, onBack = { nav.popBackStack() })
-                }
-                composable(SETTINGS) {
-                    SettingsHome(onPage = { nav.navigate("settings/${it.name}") }, onBack = { nav.popBackStack() })
-                }
-                composable("settings/{page}") { entry ->
-                    val back: () -> Unit = { nav.popBackStack() }
-                    when (SettingsPage.entries.firstOrNull { it.name == entry.arguments?.getString("page") }) {
-                        SettingsPage.Appearance -> AppearanceScreen(app, back)
-                        SettingsPage.Playback -> PlaybackScreen(app, back)
-                        SettingsPage.Sound -> SoundScreen(app, back)
-                        SettingsPage.Library -> LibrarySettingsScreen(app, back)
-                        SettingsPage.Lyrics -> LyricsSettingsScreen(app, back)
-                        SettingsPage.Usb -> UsbSettingsScreen(app, back)
-                        SettingsPage.Pcs -> PcsScreen(app, back)
-                        SettingsPage.Updates -> UpdatesScreen(app, back)
-                        SettingsPage.About, null -> AboutScreen(back)
+                page(nav, "mix/{key}") { page -> MixScreen(app, key = page.argument("key"), onBack = page::back) }
+                page(nav, STATS) { page -> StatsScreen(app, onBack = page::back) }
+                page(nav, FAVOURITES) { page -> PlaylistScreen(app, id = null, onBack = page::back) }
+                page(nav, "playlist/{id}") { page -> PlaylistScreen(app, id = page.argument("id").toLongOrNull() ?: -1L, onBack = page::back) }
+                page(nav, SETTINGS) { page -> SettingsHome(onPage = { page.open("settings/${it.name}") }, onBack = page::back) }
+                page(nav, "settings/{page}") { page ->
+                    when (SettingsPage.entries.firstOrNull { it.name == page.argument("page") }) {
+                        SettingsPage.Appearance -> AppearanceScreen(app, page::back)
+                        SettingsPage.Playback -> PlaybackScreen(app, page::back)
+                        SettingsPage.Sound -> SoundScreen(app, page::back)
+                        SettingsPage.Library -> LibrarySettingsScreen(app, page::back)
+                        SettingsPage.Lyrics -> LyricsSettingsScreen(app, page::back)
+                        SettingsPage.Usb -> UsbSettingsScreen(app, page::back)
+                        SettingsPage.Pcs -> PcsScreen(app, page::back)
+                        SettingsPage.Updates -> UpdatesScreen(app, page::back)
+                        SettingsPage.About, null -> AboutScreen(page::back)
                     }
                 }
-                composable("album/{key}") { entry ->
+                page(nav, "album/{key}") { page ->
                     AlbumScreen(
-                        key = entry.arguments?.getString("key").orEmpty(),
-                        onBack = { nav.popBackStack() },
-                        onArtist = { nav.navigate("artist/${Uri.encode(it)}") },
+                        key = page.argument("key"),
+                        onBack = page::back,
+                        onArtist = page::openArtist,
                         onPlay = player::play,
                         onShuffle = player::shuffle,
                     )
                 }
-                composable("artist/{key}") { entry ->
-                    ArtistScreen(
-                        key = entry.arguments?.getString("key").orEmpty(),
-                        onBack = { nav.popBackStack() },
-                        onAlbum = { nav.navigate("album/${Uri.encode(it)}") },
-                        onPlay = player::play,
-                    )
+                page(nav, "artist/{key}") { page ->
+                    ArtistScreen(key = page.argument("key"), onBack = page::back, onAlbum = page::openAlbum, onPlay = player::play)
                 }
                 composable(
                     NOW_PLAYING,
                     enterTransition = { slideInVertically(tween(SLIDE_MS, easing = Decelerate)) { it } },
                     popExitTransition = { slideOutVertically(tween(SLIDE_MS, easing = Accelerate)) { it } },
-                ) {
+                ) { entry ->
+                    val page = Page(nav, entry)
                     NowPlayingScreen(
                         player,
-                        onBack = { nav.popBackStack() },
+                        onBack = page::back,
                         playingOn = onPc?.pc?.name,
-                        outputBadge = if (onPc != null) onPc?.state?.output?.badge?.label else usbBadge(usb),
+                        outputBadge = if (onPc != null) onPc.state?.output?.badge?.label else usbBadge(usb),
                         onPlayOn = { choosing = true },
-                        onJam = if (onPc != null) ({ nav.navigate(JAM) }) else null,
+                        onJam = if (onPc != null) ({ page.open(JAM) }) else null,
                         favourite = playingTrack?.let { lists.isFavourite(it) },
                         onFavourite = { playingTrack?.let { app.lists.setFavourite(it, !lists.isFavourite(it)) } },
-                        onAddToPlaylist = playingTrack?.let { { adding = listOf(it) } },
+                        onAddToPlaylist = playingTrack?.let { { open.adding = listOf(it) } },
                         sleep = sleep,
                         onSleep = { sleeping = true },
                         queueEditable = onPc == null,
@@ -437,12 +425,12 @@ private fun Navigation() {
                         },
                     )
                 }
-                composable(JAM) {
-                    OwnerJamScreen(app, onBack = { nav.popBackStack() })
-                }
+                page(nav, JAM) { page -> OwnerJamScreen(app, onBack = page::back) }
             }
         }
     }
+    // What's in a PC's queue is the PC's: there's no adding to it from here.
+    val queueable = onPc == null
     if (choosing) PlayOnSheet(remote, onDismiss = { choosing = false })
     if (sleeping) {
         SleepSheet(
@@ -453,7 +441,7 @@ private fun Navigation() {
             onDismiss = { sleeping = false },
         )
     }
-    menuFor?.let { track ->
+    open.trackMenu?.let { track ->
         val album = albumKey(track)?.let { index?.album(it) }
         val artist = track.artist?.let { index?.artistNamed(it) }
         TrackMenu(
@@ -461,6 +449,7 @@ private fun Navigation() {
             favourite = lists.isFavourite(track),
             hasAlbum = album != null,
             hasArtist = artist != null,
+            queueable = queueable,
             onAction = { action ->
                 when (action) {
                     TrackAction.PlayNext -> {
@@ -471,19 +460,20 @@ private fun Navigation() {
                         player.addToQueue(listOf(track))
                         queued(next = false, track.title)
                     }
-                    TrackAction.AddToPlaylist -> adding = listOf(track)
+                    TrackAction.AddToPlaylist -> open.adding = listOf(track)
                     TrackAction.Favourite -> app.lists.setFavourite(track, !lists.isFavourite(track))
-                    TrackAction.Album -> album?.let { nav.navigate("album/${Uri.encode(it.key)}") }
-                    TrackAction.Artist -> artist?.let { nav.navigate("artist/${Uri.encode(it.key)}") }
-                    TrackAction.Folder -> nav.navigate("folder/${Uri.encode(track.folder.trim('/'))}")
+                    TrackAction.Album -> album?.let { nav.navigate(albumRoute(it.key)) }
+                    TrackAction.Artist -> artist?.let { nav.navigate(artistRoute(it.key)) }
+                    TrackAction.Folder -> nav.navigate(folderRoute(track.folder.trim('/')))
                 }
             },
-            onDismiss = { menuFor = null },
+            onDismiss = { open.trackMenu = null },
         )
     }
-    listMenuFor?.let { list ->
+    open.listMenu?.let { list ->
         ListMenu(
             list = list,
+            queueable = queueable,
             onAction = { action ->
                 when (action) {
                     ListAction.Play -> player.play(list.tracks, 0)
@@ -496,47 +486,57 @@ private fun Navigation() {
                         player.addToQueue(list.tracks)
                         queued(next = false, list.title)
                     }
-                    ListAction.AddToPlaylist -> adding = list.tracks
-                    ListAction.Album -> list.albumKey?.let { nav.navigate("album/${Uri.encode(it)}") }
+                    ListAction.AddToPlaylist -> open.adding = list.tracks
+                    ListAction.Album -> list.albumKey?.let { nav.navigate(albumRoute(it)) }
                 }
             },
-            onDismiss = { listMenuFor = null },
+            onDismiss = { open.listMenu = null },
         )
     }
-    adding?.let { tracks ->
+    open.adding?.let { tracks ->
         AddToPlaylistDialog(
             playlists = lists.playlists,
             count = tracks.size,
             onPick = { id ->
-                adding = null
+                open.adding = null
                 app.lists.add(id, tracks)
-                val name = lists.playlist(id)?.name.orEmpty()
-                scope.launch { messages.showSnackbar(resources.getString(R.string.added_to, name)) }
+                say(resources.getString(R.string.added_to, lists.playlist(id)?.name.orEmpty()))
             },
             onNew = {
-                adding = null
-                naming = tracks
+                open.adding = null
+                open.naming = tracks
             },
-            onDismiss = { adding = null },
+            onDismiss = { open.adding = null },
         )
     }
-    naming?.let { tracks ->
+    open.naming?.let { tracks ->
         NameDialog(
             title = stringResource(R.string.new_playlist),
             initial = "",
             confirm = stringResource(R.string.create),
             onConfirm = { name ->
-                naming = null
+                open.naming = null
                 val id = app.lists.create(name, tracks)
                 if (tracks.isEmpty()) {
                     nav.navigate("playlist/$id")
                 } else {
-                    scope.launch { messages.showSnackbar(resources.getString(R.string.added_to, name)) }
+                    say(resources.getString(R.string.added_to, name))
                 }
             },
-            onDismiss = { naming = null },
+            onDismiss = { open.naming = null },
         )
     }
+}
+
+/** The menus and questions over the pages, kept while the phone is turned. */
+internal class OpenMenus : ViewModel() {
+    /** The track, or the list, whose menu is open. */
+    var trackMenu by mutableStateOf<Track?>(null)
+    var listMenu by mutableStateOf<TrackList?>(null)
+
+    /** Tracks waiting for a playlist to go to, and those of a new playlist waiting for its name. */
+    var adding by mutableStateOf<List<Track>?>(null)
+    var naming by mutableStateOf<List<Track>?>(null)
 }
 
 /** Screens that take the whole height: no mini player or navigation under them. */
@@ -549,9 +549,9 @@ private const val SLIDE_MS = 350
 private val Decelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 private val Accelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
 
-/** Home, Search and Library, as on Windows. */
+/** Home, Search and Library, as on Windows; [tab] is the one the page on screen belongs to. */
 @Composable
-private fun BottomNavigation(route: String?, onGo: (String) -> Unit) {
+private fun BottomNavigation(tab: String, onGo: (String) -> Unit) {
     NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         listOf(
             Triple(HOME, Icons.Default.Home, R.string.home),
@@ -559,7 +559,7 @@ private fun BottomNavigation(route: String?, onGo: (String) -> Unit) {
             Triple(LIBRARY, Icons.Default.LibraryMusic, R.string.library),
         ).forEach { (target, icon, label) ->
             NavigationBarItem(
-                selected = route == target,
+                selected = tab == target,
                 onClick = { onGo(target) },
                 icon = { Icon(icon, null) },
                 label = { Text(stringResource(label)) },
@@ -600,13 +600,12 @@ private fun JamNews(jam: PcJam?, messages: SnackbarHostState, onOpen: () -> Unit
 @Composable
 internal fun AccessScreen(onAllowed: () -> Unit) {
     val context = LocalContext.current
-    var refused by rememberSaveable { mutableStateOf(false) }
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) onAllowed() else refused = true
-    }
     // Once Android stops asking ("don't ask again"), only the app's settings can change it.
-    val askable = !refused ||
-        context.findActivity()?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, AUDIO_PERMISSION) } == true
+    var askable by rememberSaveable { mutableStateOf(true) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        askable = context.findActivity()?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, AUDIO_PERMISSION) } == true
+        if (granted) onAllowed()
+    }
     Surface(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().safeDrawingPadding().padding(32.dp),

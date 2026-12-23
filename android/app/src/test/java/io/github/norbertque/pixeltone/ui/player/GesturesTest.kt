@@ -3,19 +3,28 @@ package io.github.norbertque.pixeltone.ui.player
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
 import com.google.common.truth.Truth.assertThat
 import io.github.norbertque.pixeltone.playback.PlaybackState
@@ -49,7 +58,10 @@ class GesturesTest {
             calls += "previous"
         }
 
-        override fun seekTo(positionMs: Long) {}
+        override fun seekTo(positionMs: Long) {
+            calls += "seek ${(positionMs + 500) / 1000} s"
+        }
+
         override fun jumpTo(index: Int) {}
         override fun move(from: Int, to: Int) {}
         override fun remove(index: Int) {}
@@ -138,6 +150,58 @@ class GesturesTest {
         compose.waitForIdle()
         compose.onNodeWithText("The lyrics").assertIsDisplayed()
         assertThat(picked.last()).isEqualTo(NowPlayingPanel.Lyrics)
+    }
+
+    @Test
+    fun seekingGoesByTheTrackThatPlaysNow() {
+        var shown by mutableStateOf(state.copy(durationMs = 180_000))
+        compose.setContent { PixeltoneTheme { NowPlayingContent(shown, 0, controls, {}) } }
+        val bar = compose.onNodeWithContentDescription("Seek")
+        bar.performTouchInput { click(center) }
+        bar.performTouchInput { swipe(center, Offset(width * 0.75f, centerY), durationMillis = 200) }
+        compose.waitForIdle()
+        shown = shown.copy(index = 1, durationMs = 360_000)
+        compose.waitForIdle()
+        bar.performTouchInput { click(center) }
+        bar.performTouchInput { swipe(Offset(width * 0.75f, centerY), center, durationMillis = 200) }
+        compose.waitForIdle()
+        assertThat(calls[0]).isEqualTo("seek 90 s")
+        assertThat(calls[2]).isEqualTo("seek 180 s")
+        assertThat(calls[3]).isEqualTo("seek 180 s")
+    }
+
+    @Test
+    fun theSeekBarStaysWhereItWasLetGoUntilThePlayerIsThere() {
+        compose.setContent { PixeltoneTheme { NowPlayingContent(state, 0, controls, {}) } }
+        val bar = compose.onNodeWithContentDescription("Seek")
+        fun shown() = bar.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+        compose.mainClock.autoAdvance = false
+        bar.performTouchInput { swipe(Offset(width * 0.1f, centerY), center, durationMillis = 200) }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(100)
+        assertThat(shown()).isWithin(0.01f).of(0.5f)
+        // The player never got there.
+        compose.mainClock.advanceTimeBy(1_500)
+        assertThat(shown()).isEqualTo(0f)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xhdpi")
+    fun theControlsFitANarrowPhone() {
+        nowPlaying()
+        for (button in listOf("Shuffle", "Repeat: off")) {
+            compose.onNodeWithContentDescription(button).assertWidthIsAtLeast(40.dp).assertIsDisplayed()
+        }
+        val play = compose.onNodeWithContentDescription("Play").fetchSemanticsNode().size
+        assertThat(play.width).isEqualTo(play.height)
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h360dp-land-xhdpi")
+    fun everythingCanBeReachedInLandscape() {
+        nowPlaying()
+        compose.onNodeWithContentDescription("Sleep timer").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play").performScrollTo().assertIsDisplayed()
     }
 
     @Test

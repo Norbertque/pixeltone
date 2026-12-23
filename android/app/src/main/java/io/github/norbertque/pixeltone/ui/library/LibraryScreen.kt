@@ -1,72 +1,75 @@
 package io.github.norbertque.pixeltone.ui.library
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.material3.TextButton
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import io.github.norbertque.pixeltone.ui.theme.Emphasized
-import androidx.compose.ui.Alignment
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Category
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -74,18 +77,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.norbertque.pixeltone.R
 import io.github.norbertque.pixeltone.library.Album
+import io.github.norbertque.pixeltone.library.AlbumSort
 import io.github.norbertque.pixeltone.library.Artist
-import io.github.norbertque.pixeltone.library.SearchResult
-import io.github.norbertque.pixeltone.library.Track
-import io.github.norbertque.pixeltone.ui.Loading
-import io.github.norbertque.pixeltone.ui.Message
 import io.github.norbertque.pixeltone.library.FolderEntry
 import io.github.norbertque.pixeltone.library.FolderListing
-import io.github.norbertque.pixeltone.library.AlbumSort
 import io.github.norbertque.pixeltone.library.Lists
-import io.github.norbertque.pixeltone.library.TrackSort
 import io.github.norbertque.pixeltone.library.Mixes
-import androidx.compose.foundation.lazy.grid.items as gridItems
+import io.github.norbertque.pixeltone.library.SearchResult
+import io.github.norbertque.pixeltone.library.Track
+import io.github.norbertque.pixeltone.library.TrackSort
+import io.github.norbertque.pixeltone.ui.Loading
+import io.github.norbertque.pixeltone.ui.Message
+import io.github.norbertque.pixeltone.ui.theme.Emphasized
 
 /** The library's tabs, in Windows' order. */
 private val TABS = listOf(
@@ -104,12 +107,15 @@ private val TAB_ICONS = listOf(
     Icons.Default.Folder,
     Icons.AutoMirrored.Filled.QueueMusic,
 )
+internal const val ALBUMS_TAB = 1
 private const val GENRES_TAB = 3
 private const val FOLDERS_TAB = 4
 private const val PLAYLISTS_TAB = 5
 
 @Composable
 fun LibraryScreen(
+    tab: Int,
+    onTab: (Int) -> Unit,
     onAlbum: (String) -> Unit,
     onArtist: (String) -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
@@ -132,14 +138,13 @@ fun LibraryScreen(
     val albumSort by vm.albumSort.collectAsStateWithLifecycle()
     val top = remember(index) { index?.let { it.folder(it.rootFolder) } }
     val query by vm.query.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
     var searching by rememberSaveable { mutableStateOf(false) }
     LibraryContent(
         results = results,
         query = query,
         tab = tab,
         searching = searching,
-        onTab = { tab = it },
+        onTab = onTab,
         onSearching = {
             searching = it
             if (!it) vm.search("")
@@ -277,12 +282,13 @@ fun LibraryContent(
                 // Playlists can be looked at (and made) before the library is read, and without tracks.
                 tab == PLAYLISTS_TAB -> PlaylistsTab(lists, query, onFavourites, onPlaylist, onNewPlaylist, mixes, onMix)
                 results == null -> Loading()
-                query.isBlank() && results.tracks.isEmpty() -> Message(stringResource(R.string.empty_library))
-                tab == 0 -> Tracks(results.tracks, query, onPlay, trackSort, onTrackSort)
-                tab == 1 -> Albums(results.albums, query, onAlbum, albumSort, onAlbumSort)
-                tab == GENRES_TAB -> GenresTab(results.genres, query, onGenre)
+                // The results' own query: they come a moment after the one in the field.
+                results.query.isBlank() && results.tracks.isEmpty() -> Message(stringResource(R.string.empty_library))
+                tab == 0 -> Tracks(results.tracks, results.query, onPlay, trackSort, onTrackSort)
+                tab == ALBUMS_TAB -> Albums(results.albums, results.query, onAlbum, albumSort, onAlbumSort)
+                tab == GENRES_TAB -> GenresTab(results.genres, results.query, onGenre)
                 tab == FOLDERS_TAB -> folders?.let { FoldersTab(it, everyFolder, query, onFolder, onPlay) } ?: Loading()
-                else -> Artists(results.artists, query, onArtist)
+                else -> Artists(results.artists, results.query, onArtist)
             }
         }
     }
@@ -309,7 +315,7 @@ private fun Tracks(tracks: List<Track>, query: String, onPlay: (List<Track>, Int
         NoMatch(query)
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = rememberPlace(query)) {
         item(key = "sort") {
             SortBar(pluralStringResource(R.plurals.tracks_count, tracks.size, tracks.size), TRACK_SORTS, sort, onSort, Modifier.padding(horizontal = 8.dp))
         }
@@ -323,8 +329,11 @@ private fun Albums(albums: List<Album>, query: String, onAlbum: (String) -> Unit
         NoMatch(query)
         return
     }
+    val everything = rememberLazyGridState()
+    val found = rememberSaveable(query, saver = LazyGridState.Saver) { LazyGridState() }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(152.dp),
+        state = if (query.isBlank()) everything else found,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -371,13 +380,24 @@ private fun Artists(artists: List<Artist>, query: String, onArtist: (String) -> 
         NoMatch(query)
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = rememberPlace(query)) {
         items(artists, key = Artist::key) { artist -> ArtistRow(artist, onClick = { onArtist(artist.key) }) }
     }
 }
 
+/**
+ * Where a tab's list is scrolled to. Each search has its own place, from its first match on, and
+ * the library is where it was once the search is closed.
+ */
 @Composable
-private fun NoMatch(query: String) {
+private fun rememberPlace(query: String): LazyListState {
+    val everything = rememberLazyListState()
+    val found = rememberSaveable(query, saver = LazyListState.Saver) { LazyListState() }
+    return if (query.isBlank()) everything else found
+}
+
+@Composable
+internal fun NoMatch(query: String) {
     if (query.isNotBlank()) Message(stringResource(R.string.no_results, query.trim()))
 }
 

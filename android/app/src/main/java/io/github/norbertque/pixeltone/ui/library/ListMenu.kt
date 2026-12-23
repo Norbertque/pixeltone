@@ -3,6 +3,8 @@ package io.github.norbertque.pixeltone.ui.library
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -18,6 +20,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -43,16 +46,21 @@ val LocalListMenu = staticCompositionLocalOf<(TrackList) -> Unit> { {} }
 
 enum class ListAction { Play, Shuffle, PlayNext, AddToQueue, AddToPlaylist, Album }
 
-/** What can be done with a whole list at once, as on Windows (`rowsMenu`, `albumMenu`). */
+/**
+ * What can be done with a whole list at once, as on Windows (`rowsMenu`, `albumMenu`);
+ * [queueable]: whether the queue can be added to (a PC's can't).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ListMenu(list: TrackList, onAction: (ListAction) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.navigationBarsPadding()) {
+fun ListMenu(list: TrackList, queueable: Boolean, onAction: (ListAction) -> Unit, onDismiss: () -> Unit) {
+    // All of it at once: half open, the last actions would be out of sight.
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             ListItem(
                 headlineContent = { Text(list.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = { Text(pluralStringResource(R.plurals.tracks_count, list.tracks.size, list.tracks.size)) },
                 leadingContent = { Mosaic(list.tracks.map { it.albumId }.distinct().take(4), Modifier.size(48.dp)) },
+                colors = sheetRow(),
             )
             HorizontalDivider()
             fun pick(action: ListAction) {
@@ -63,8 +71,10 @@ fun ListMenu(list: TrackList, onAction: (ListAction) -> Unit, onDismiss: () -> U
                 MenuAction(Icons.Default.PlayArrow, stringResource(R.string.play)) { pick(ListAction.Play) }
                 MenuAction(Icons.Default.Shuffle, stringResource(R.string.shuffle)) { pick(ListAction.Shuffle) }
             }
-            MenuAction(Icons.Default.SkipNext, stringResource(R.string.play_next)) { pick(ListAction.PlayNext) }
-            MenuAction(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.add_to_queue)) { pick(ListAction.AddToQueue) }
+            if (queueable) {
+                MenuAction(Icons.Default.SkipNext, stringResource(R.string.play_next)) { pick(ListAction.PlayNext) }
+                MenuAction(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.add_to_queue)) { pick(ListAction.AddToQueue) }
+            }
             MenuAction(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.add_to_playlist)) { pick(ListAction.AddToPlaylist) }
             if (list.albumKey != null) MenuAction(Icons.Default.Album, stringResource(R.string.go_to_album)) { pick(ListAction.Album) }
         }

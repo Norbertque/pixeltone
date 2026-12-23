@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +71,7 @@ fun StatsScreen(app: PixeltoneApp, onBack: () -> Unit) {
         onPeriod = { period = it },
         onBack = onBack,
         onTrack = { listed -> index?.trackByFile(listed.file)?.let { app.player.play(listOf(it), 0) } },
+        onPhone = { listed -> index?.let { it.trackByFile(listed.file) != null } ?: true },
     )
 }
 
@@ -83,6 +85,8 @@ fun StatsContent(
     onPeriod: (Int) -> Unit,
     onBack: () -> Unit,
     onTrack: (ListedTrack) -> Unit,
+    /** Whether a track is still on the phone; one that isn't is dimmed, as in a playlist. */
+    onPhone: (ListedTrack) -> Boolean = { true },
 ) {
     Scaffold(
         topBar = { TopAppBar(title = { Text(stringResource(R.string.listening_stats)) }, navigationIcon = { BackButton(onBack) }) },
@@ -114,10 +118,10 @@ fun StatsContent(
                     }
                 }
                 ranked(R.string.stats_top_tracks, stats.tracks.map { Triple(it.item.title, it.item.artist, it.plays) }) { i ->
-                    onTrack(stats.tracks[i].item)
+                    Modifier.playable(onPhone(stats.tracks[i].item)) { onTrack(stats.tracks[i].item) }
                 }
-                ranked(R.string.stats_top_artists, stats.artists.map { Triple(it.item, null, it.plays) }, null)
-                ranked(R.string.stats_top_albums, stats.albums.map { Triple(it.item.title, it.item.artist, it.plays) }, null)
+                ranked(R.string.stats_top_artists, stats.artists.map { Triple(it.item, null, it.plays) })
+                ranked(R.string.stats_top_albums, stats.albums.map { Triple(it.item.title, it.item.artist, it.plays) })
                 item { Section(stringResource(R.string.stats_recent)) }
                 itemsIndexed(stats.recent) { _, listen ->
                     ListItem(
@@ -129,7 +133,7 @@ fun StatsContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         },
-                        modifier = Modifier.clickable { onTrack(listen.track) },
+                        modifier = Modifier.playable(onPhone(listen.track)) { onTrack(listen.track) },
                     )
                 }
             }
@@ -137,7 +141,9 @@ fun StatsContent(
     }
 }
 
-private fun LazyListScope.ranked(title: Int, rows: List<Triple<String, String?, Int>>, onClick: ((Int) -> Unit)?) {
+private fun Modifier.playable(onPhone: Boolean, onClick: () -> Unit) = alpha(if (onPhone) 1f else 0.5f).clickable(enabled = onPhone, onClick = onClick)
+
+private fun LazyListScope.ranked(title: Int, rows: List<Triple<String, String?, Int>>, modifier: (Int) -> Modifier = { Modifier }) {
     if (rows.isEmpty()) return
     item { Section(stringResource(title)) }
     itemsIndexed(rows) { i, (name, by, plays) ->
@@ -154,7 +160,7 @@ private fun LazyListScope.ranked(title: Int, rows: List<Triple<String, String?, 
                 )
             },
             trailingContent = { Text(pluralStringResource(R.plurals.plays_count, plays, plays), style = MaterialTheme.typography.labelMedium) },
-            modifier = if (onClick != null) Modifier.clickable { onClick(i) } else Modifier,
+            modifier = modifier(i),
         )
     }
 }
