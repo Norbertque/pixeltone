@@ -1,8 +1,6 @@
 package io.github.norbertque.pixeltone.remote
 
-import java.io.BufferedReader
 import java.io.InputStream
-import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -10,10 +8,13 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /** A phone track's file as the server hands it out. */
 class ServedFile(val size: Long, val mimeType: String, val open: () -> InputStream)
@@ -26,12 +27,12 @@ interface PhoneFiles {
 
 /**
  * Serves phone tracks to a PC during a hand-over (`docs/remote-protocol.md`: the original file
- * bytes, with Range for seeking). Every address carries this run's secret, so nothing else on
- * the network can read the phone's music through it.
+ * bytes, with Range for seeking). Every address carries a key of its own, made with this run's
+ * secret: nothing else on the network can read the phone's music through it, and whoever sees an
+ * address (a jam's guests see the PC's queue) gets that one file, not the others.
  */
 class PhoneFileServer(private val files: PhoneFiles) {
-    private val secret: String = ByteArray(24).also { SecureRandom().nextBytes(it) }
-        .let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+    private val secret = SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, MAC)
     private var listener: ServerSocket? = null
     private var workers: ExecutorService? = null
 
@@ -48,8 +49,14 @@ class PhoneFileServer(private val files: PhoneFiles) {
         workers = pool
         pool.execute {
             while (!socket.isClosed) {
-                val client = runCatching { socket.accept() }.getOrNull() ?: break
-                pool.execute { serve(client) }
+                // Out of descriptors, say: the next one may work again.
+                val client = runCatching { socket.accept() }.getOrNull() ?: run {
+                    Thread.sleep(ACCEPT_RETRY_MS)
+                    null
+                } ?: continue
+                // The PC breaks connections off all the time (a seek, a skip): that ends the
+                // answer, and must not reach the thread, where it would end the app.
+                runCatching { pool.execute { runCatching { serve(client) } } }.onFailure { client.close() }
             }
         }
     }
@@ -62,22 +69,29 @@ class PhoneFileServer(private val files: PhoneFiles) {
         workers = null
     }
 
-    fun trackUrl(host: String, trackId: Long): String = "http://${bracketed(host)}:$port/pc/file/$trackId?auth=$secret"
+    fun trackUrl(host: String, trackId: Long): String = "http://${bracketed(host)}:$port/pc/file/$trackId?auth=${key("file", trackId)}"
 
-    fun coverUrl(host: String, albumId: Long): String = "http://${bracketed(host)}:$port/pc/cover/$albumId?auth=$secret"
+    fun coverUrl(host: String, albumId: Long): String = "http://${bracketed(host)}:$port/pc/cover/$albumId?auth=${key("cover", albumId)}"
+
+    /** What opens the [kind] ("file" or "cover") with this [id], and nothing else. */
+    private fun key(kind: String, id: Long): String =
+        Mac.getInstance(MAC).run {
+            init(secret)
+            Base64.getUrlEncoder().withoutPadding().encodeToString(doFinal("$kind/$id".toByteArray()))
+        }
 
     /** The track in an address this server handed out in this run, or null for anyone else's. */
     fun trackIdIn(url: String): Long? {
         val match = TRACK_URL.find(url) ?: return null
-        return match.groupValues[1].toLongOrNull()?.takeIf { match.groupValues[2] == secret }
+        return match.groupValues[1].toLongOrNull()?.takeIf { match.groupValues[2] == key("file", it) }
     }
 
     private fun serve(client: Socket) {
         client.use { socket ->
             socket.soTimeout = 30_000
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
-            val requestLine = reader.readLine() ?: return
-            val headers = generateSequence { reader.readLine()?.takeIf { it.isNotEmpty() } }
+            val lines = readHead(socket.getInputStream()) ?: return
+            val requestLine = lines.first()
+            val headers = lines.drop(1)
                 .mapNotNull { line -> line.indexOf(':').takeIf { it > 0 }?.let { line.substring(0, it).trim().lowercase() to line.substring(it + 1).trim() } }
                 .toMap()
             val parts = requestLine.split(' ')
@@ -87,13 +101,16 @@ class PhoneFileServer(private val files: PhoneFiles) {
             val (path, query) = parts[1].split('?', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
             val auth = query.split('&').firstOrNull { it.startsWith("auth=") }?.removePrefix("auth=")
                 ?.let { URLDecoder.decode(it, "UTF-8") }
-            if (auth != secret) return status(out, 403, "Forbidden")
             val segments = path.trim('/').split('/')
+            val kind = segments.getOrNull(1).orEmpty()
             val id = segments.getOrNull(2)?.toLongOrNull()
+            if (id == null || auth == null || !MessageDigest.isEqual(auth.toByteArray(), key(kind, id).toByteArray())) {
+                return status(out, 403, "Forbidden")
+            }
             when {
-                segments.size == 3 && segments[0] == "pc" && segments[1] == "file" && id != null ->
+                segments.size == 3 && segments[0] == "pc" && kind == "file" ->
                     file(out, files.track(id) ?: return status(out, 404, "Not Found"), headers["range"], head)
-                segments.size == 3 && segments[0] == "pc" && segments[1] == "cover" && id != null -> {
+                segments.size == 3 && segments[0] == "pc" && kind == "cover" -> {
                     val jpeg = files.cover(id) ?: return status(out, 404, "Not Found")
                     write(out, 200, "OK", listOf("Content-Type" to "image/jpeg", "Content-Length" to "${jpeg.size}"))
                     if (!head) out.write(jpeg)
@@ -102,6 +119,18 @@ class PhoneFileServer(private val files: PhoneFiles) {
             }
             out.flush()
         }
+    }
+
+    /** The request's line and headers; null when it breaks off before their end, or never comes to it. */
+    private fun readHead(input: InputStream): List<String>? {
+        val buffered = input.buffered()
+        val text = StringBuilder()
+        while (!text.endsWith("\r\n\r\n")) {
+            val byte = buffered.read()
+            if (byte < 0 || text.length >= MAX_HEAD) return null
+            text.append(byte.toChar())
+        }
+        return text.trimEnd().split("\r\n")
     }
 
     private fun file(out: OutputStream, file: ServedFile, range: String?, head: Boolean) {
@@ -151,6 +180,11 @@ class PhoneFileServer(private val files: PhoneFiles) {
     }
 
     companion object {
+        private const val MAC = "HmacSHA256"
+
+        /** Far more than FFmpeg or the PC send as a request's headers. */
+        private const val MAX_HEAD = 16 * 1024
+        private const val ACCEPT_RETRY_MS = 200L
         private val TRACK_URL = Regex("/pc/file/(\\d+)\\?auth=([A-Za-z0-9_-]+)")
 
         /** The first and last byte a `Range` header asks for (the whole file without one); null if it can't be served. */

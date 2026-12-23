@@ -1,5 +1,6 @@
 package io.github.norbertque.pixeltone.remote
 
+import io.github.norbertque.pixeltone.library.replaceFile
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +27,6 @@ private data class PairedPcsFile(val deviceId: String, val pcs: List<PairedPc> =
  * private to the app, and never copied into a cloud backup with the tokens in it.
  */
 class PairedPcs(private val file: File) {
-    // A new phone id is written with the first paired PC, the first time anyone needs it.
     private var data: PairedPcsFile =
         runCatching { RemoteJson.decodeFromString(PairedPcsFile.serializer(), file.readText()) }.getOrNull()
             ?: PairedPcsFile(deviceId = UUID.randomUUID().toString())
@@ -34,8 +34,15 @@ class PairedPcs(private val file: File) {
 
     val pcs: StateFlow<List<PairedPc>> = current.asStateFlow()
 
-    /** This phone's id towards PCs, made once. */
-    val deviceId: String get() = data.deviceId
+    /**
+     * This phone's id towards PCs, made once and kept from the first time anyone asks for it: a
+     * jam knows a guest by it, also one who never pairs with a PC.
+     */
+    val deviceId: String
+        @Synchronized get() {
+            if (!file.exists()) write()
+            return data.deviceId
+        }
 
     @Synchronized
     fun find(id: String): PairedPc? = data.pcs.firstOrNull { it.id == id }
@@ -59,9 +66,6 @@ class PairedPcs(private val file: File) {
     }
 
     private fun write() {
-        file.parentFile?.mkdirs()
-        val partial = File(file.parentFile, file.name + ".part")
-        partial.writeText(RemoteJson.encodeToString(PairedPcsFile.serializer(), data))
-        partial.renameTo(file)
+        replaceFile(file, RemoteJson.encodeToString(PairedPcsFile.serializer(), data))
     }
 }

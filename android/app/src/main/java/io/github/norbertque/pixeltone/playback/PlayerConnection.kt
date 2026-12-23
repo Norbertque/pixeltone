@@ -69,8 +69,9 @@ class PlayerConnection(private val context: Context) : PlayerControls {
 
     /** Replaces the queue with [tracks] and plays from [start]. */
     fun play(tracks: List<Track>, start: Int) = command {
-        setMediaItems(tracks.map(Track::toMediaItem), start, 0)
+        // First, or the service would shuffle the new queue.
         shuffleModeEnabled = false
+        setMediaItems(tracks.map(Track::toMediaItem), start, 0)
         prepare()
         play()
     }
@@ -113,9 +114,16 @@ class PlayerConnection(private val context: Context) : PlayerControls {
         }
     }
 
-    override fun next() = command { seekToNext() }
+    override fun next() = command {
+        seekToNext()
+        // After a track that couldn't be played the player stands still until it's told to go on.
+        if (playbackState == Player.STATE_IDLE) prepare()
+    }
 
-    override fun previous() = command { seekToPrevious() }
+    override fun previous() = command {
+        seekToPrevious()
+        if (playbackState == Player.STATE_IDLE) prepare()
+    }
 
     override fun seekTo(positionMs: Long) = command { seekTo(positionMs) }
 

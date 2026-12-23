@@ -78,9 +78,12 @@ fun AddTracksSheet(
     phone: LibraryIndex?,
     phoneAllowed: Boolean,
     onAllowPhone: () -> Unit,
-    onAddFromPc: (List<Long>) -> Unit,
+    /** Whether they went off to the PC. */
+    onAddFromPc: (List<Long>) -> Boolean,
     onSendFromPhone: (List<Track>) -> Unit,
     onDismiss: () -> Unit,
+    /** Phone tracks that didn't make it: they can be sent again. */
+    notSent: Set<Long> = emptySet(),
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -91,7 +94,7 @@ fun AddTracksSheet(
             }
             when (tab) {
                 0 -> PcTab(pc, coverOf, onAddFromPc)
-                else -> PhoneTab(phone, phoneAllowed, onAllowPhone, onSendFromPhone)
+                else -> PhoneTab(phone, phoneAllowed, notSent, onAllowPhone, onSendFromPhone)
             }
         }
     }
@@ -110,16 +113,13 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-private fun PcTab(pc: PcLibrary, coverOf: (String) -> Any, onAdd: (List<Long>) -> Unit) {
+private fun PcTab(pc: PcLibrary, coverOf: (String) -> Any, onAdd: (List<Long>) -> Boolean) {
     var query by rememberSaveable { mutableStateOf("") }
     var album by remember { mutableStateOf<PcLibraryAlbum?>(null) }
     val added = remember { mutableStateListOf<Long>() }
     val add = { ids: List<Long> ->
         val fresh = ids.filterNot(added::contains)
-        if (fresh.isNotEmpty()) {
-            added += fresh
-            onAdd(fresh)
-        }
+        if (fresh.isNotEmpty() && onAdd(fresh)) added += fresh
     }
     val opened = album
     if (opened != null) {
@@ -241,6 +241,7 @@ private fun AddedMark(added: Boolean) {
 private fun PhoneTab(
     index: LibraryIndex?,
     allowed: Boolean,
+    notSent: Set<Long>,
     onAllow: () -> Unit,
     onSend: (List<Track>) -> Unit,
 ) {
@@ -263,7 +264,7 @@ private fun PhoneTab(
     Box {
         LazyColumn {
             items(tracks, key = { it.id }) { t ->
-                val done = t.id in sent
+                val done = t.id in sent && t.id !in notSent
                 ListItem(
                     headlineContent = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {

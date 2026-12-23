@@ -16,7 +16,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Not again when the activity is recreated (rotation): the intent was handled.
-        if (savedInstanceState == null) {
+        // Nor when it's opened from the recent apps, which start it with the intent of long ago.
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromRecents) {
             openLink(intent)
             playAsked(intent)
         }

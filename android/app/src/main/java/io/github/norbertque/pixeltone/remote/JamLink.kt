@@ -1,6 +1,7 @@
 package io.github.norbertque.pixeltone.remote
 
 import java.net.URLDecoder
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * A jam's QR code or link: `https://norbertque.github.io/pixeltone/jam/#v=1&h=…&p=…&f=…&s=…&n=…`
@@ -33,6 +34,8 @@ fun parseJamLink(link: String): JamInvite? {
     if (values["v"]?.toIntOrNull() != RemoteProtocol.VERSION) return null
     val host = values["h"]?.takeIf { it.isNotBlank() } ?: return null
     val port = values["p"]?.toIntOrNull()?.takeIf { it in 1..65_535 } ?: return null
+    val bracketed = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+    if ("https://$bracketed:$port/".toHttpUrlOrNull() == null) return null
     val fingerprint = values["f"]?.lowercase()?.takeIf { f -> f.length == 64 && f.all { it in "0123456789abcdef" } } ?: return null
     val secret = values["s"]?.takeIf { it.isNotBlank() } ?: return null
     return JamInvite(host, port, fingerprint, secret, values["n"]?.takeIf { it.isNotBlank() } ?: host)

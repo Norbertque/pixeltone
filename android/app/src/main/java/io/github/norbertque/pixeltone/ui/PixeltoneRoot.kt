@@ -217,7 +217,7 @@ private fun Root() {
     val updater = remember { (context.applicationContext as PixeltoneApp).updater }
     val update by updater.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { updater.checkOnce() }
-    UpdateDialog(update, BuildConfig.VERSION_NAME, onUpdate = updater::update, onDismiss = updater::dismiss)
+    UpdateDialog(update, BuildConfig.VERSION_NAME, onUpdate = updater::update, onDismiss = updater::dismiss, onConfirmShown = updater::confirmShown)
 }
 
 @Composable

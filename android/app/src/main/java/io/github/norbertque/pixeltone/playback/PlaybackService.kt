@@ -1,12 +1,18 @@
 package io.github.norbertque.pixeltone.playback
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import android.graphics.Bitmap
+import android.view.KeyEvent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.scale
 import androidx.annotation.OptIn
@@ -14,6 +20,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -24,6 +31,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
@@ -36,6 +44,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import com.google.common.util.concurrent.SettableFuture
 import io.github.norbertque.pixeltone.MainActivity
 import io.github.norbertque.pixeltone.PixeltoneApp
@@ -60,7 +69,6 @@ import io.github.norbertque.pixeltone.usbaudio.UsbAudioSession
 import io.github.norbertque.pixeltone.widget.PlayerWidget
 import io.github.norbertque.pixeltone.widget.WidgetState
 import java.io.File
-import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,9 +78,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -146,16 +156,22 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** What the widget shows now. */
+    private var widgetState: WidgetState? = null
+
     private fun updateWidget() {
         val session = session ?: return
         val player = session.player
         val metadata = player.mediaMetadata
         val state = WidgetState(metadata.title?.toString(), metadata.artist?.toString(), player.isPlaying)
+        widgetState = state
         PlayerWidget.update(this, state, cover = null)
         val cover = session.bitmapLoader.loadBitmapFromMetadata(metadata) ?: return
         cover.addListener(
             {
                 val bitmap = runCatching { cover.get() }.getOrNull() ?: return@addListener
+                // Skipped on while it loaded: that track's cover is on its way.
+                if (widgetState != state) return@addListener
                 // RemoteViews carry their bitmaps whole: a small one is plenty for the widget.
                 PlayerWidget.update(this, state, bitmap.fitWithin(WIDGET_COVER_PX))
             },
@@ -201,7 +217,9 @@ class PlaybackService : MediaLibraryService() {
         store = QueueStore(File(filesDir, "queue.json"))
         local = buildPlayer(usb = null).also { attach(it, usb = null) }
         pc = PcPlayer(mainLooper, app.remote, app.library) { items, start, positionMs ->
-            app.remote.connection.session.value?.let { handOver(it.pc, HandOver(items, start, positionMs)) }
+            val request = HandOver(items, start, positionMs)
+            // While it's being reconnected, it goes over once the PC is back.
+            app.remote.connection.session.value?.let { if (!handOver(it.pc, request)) pendingHandOver = request }
         }
         val openApp = PendingIntent.getActivity(
             this,
@@ -225,10 +243,64 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { app.playbackSettings.pauseOnUnplug.collect { local.setHandleAudioBecomingNoisy(usbInUse == null && it) } }
         scope.launch { app.lists.lists.collect { updateHeart() } }
         scope.launch { app.library.index.collect { updateHeart() } }
-        pc.addListener(stopAfterPcTrack)
+        scope.launch { app.remote.connection.trackEnds.collect { pcTrackEnded() } }
         pc.addListener(widget)
         scope.launch { restore() }
-        scope.launch { watchCrossfade() }
+        scope.launch {
+            app.sound.sound.map { it.crossfadeMs > 0 }.distinctUntilChanged().collectLatest { on -> if (on) watchCrossfade() }
+        }
+        running = this
+    }
+
+    /**
+     * A play button pressed while Pixeltone wasn't running: Android wants the service in the
+     * foreground within seconds, also when there turns out to be nothing to play.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON && session?.player === local && local.mediaItemCount == 0) {
+            val notifications = getSystemService(NotificationManager::class.java)
+            notifications.createNotificationChannel(
+                NotificationChannel(STARTING_CHANNEL, getString(R.string.starting_channel), NotificationManager.IMPORTANCE_LOW),
+            )
+            val starting = NotificationCompat.Builder(this, STARTING_CHANNEL)
+                .setSmallIcon(R.drawable.ic_widget_play)
+                .setContentTitle(getString(R.string.starting))
+                .build()
+            try {
+                // Media3's own notification takes its place (they share the id) once something plays.
+                ServiceCompat.startForeground(
+                    this,
+                    DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,
+                    starting,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+                holdsForeground = true
+            } catch (_: IllegalStateException) {
+                // Android doesn't allow it now, so it doesn't ask for it either.
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    /** [onStartCommand] put the service in the foreground, and nothing plays yet. */
+    private var holdsForeground = false
+
+    /** There's nothing to play after all. */
+    private fun letForegroundGo() {
+        if (!holdsForeground) return
+        holdsForeground = false
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    /** A button of the widget's other than play (which may have to start the service first). */
+    fun press(keyCode: Int) {
+        val player = session?.player ?: return
+        when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> player.seekToPrevious()
+            KeyEvent.KEYCODE_MEDIA_NEXT -> player.seekToNext()
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> player.pause()
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -243,6 +315,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        running = null
         endFade()
         spare?.release()
         spare = null
@@ -265,6 +338,8 @@ class PlaybackService : MediaLibraryService() {
         local.pauseAtEndOfMediaItems = sleep is Sleep.EndOfTrack
         if (sleep is Sleep.At) {
             delay((sleep.endsAt - System.currentTimeMillis()).coerceAtLeast(0))
+            // A PC out of reach right now is paused as soon as it's back.
+            if (session?.player === pc) app.remote.connection.session.first { it == null || it.connected }
             session?.player?.pause()
             app.sleep.cancel()
         }
@@ -273,6 +348,8 @@ class PlaybackService : MediaLibraryService() {
     /** At the end of the track, the phone's player stops by itself ([ExoPlayer.setPauseAtEndOfMediaItems]). */
     private val stopAfterLocalTrack = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // Playing again, on whatever output: the DAC coming back is nothing to wait for now.
+            if (playWhenReady) pausedByUnplug = false
             if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && app.sleep.state.value == Sleep.EndOfTrack) {
                 app.sleep.cancel()
             }
@@ -280,13 +357,92 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** A PC goes on to its next track: pause it there. */
-    private val stopAfterPcTrack = object : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && app.sleep.state.value == Sleep.EndOfTrack && session?.player === pc) {
-                pc.pause()
-                app.sleep.cancel()
+    private fun pcTrackEnded() {
+        if (app.sleep.state.value != Sleep.EndOfTrack || session?.player !== pc) return
+        pc.pause()
+        app.sleep.cancel()
+    }
+
+    /* ------------------------------ Broken tracks ------------------------------ */
+
+    /** A track that can't be played (gone, damaged, of an unknown kind) is skipped, and the app says so, as on Windows. */
+    private val skipBroken = object : Player.Listener {
+        /** In a row, so a queue of nothing but broken tracks comes to an end. */
+        private var skipped = 0
+
+        override fun onPlayerError(error: PlaybackException) {
+            val player = local
+            player.currentMediaItem?.mediaMetadata?.title?.let { app.playbackErrors.tryEmit(getString(R.string.cant_play, it)) }
+            // Only what's wrong with the track: with an output that fails, the next one would fail too.
+            val ofTheTrack = error.errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED until PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+            if (ofTheTrack && player.hasNextMediaItem() && ++skipped < player.mediaItemCount) {
+                player.seekToNextMediaItem()
+                player.prepare()
             }
         }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                skipped = 0
+                holdsForeground = false
+            }
+        }
+    }
+
+    /* --------------------------------- Shuffle --------------------------------- */
+
+    /** While shuffled: the queue's tracks (their media ids) in their original order, else null. */
+    private var original: List<String>? = null
+
+    /** The phone's queue is in the order it plays: shuffling it moves its tracks (see Shuffle.kt). */
+    private val shuffling = object : Player.Listener {
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            // After the event: the session's own listener can't take a queue that changes inside it.
+            scope.launch { matchShuffle() }
+        }
+    }
+
+    /** Shuffles the phone's queue, or puts it back in order, if it isn't as the shuffle mode says. */
+    private fun matchShuffle() {
+        val player = local
+        val ids = idsOf(player)
+        val before = original
+        if (player.shuffleModeEnabled && before == null) {
+            original = ids
+            reorder(player, shuffledOrder(ids.size, player.currentMediaItemIndex))
+        } else if (!player.shuffleModeEnabled && before != null) {
+            original = null
+            reorder(player, unshuffledOrder(ids, before))
+        }
+    }
+
+    private fun idsOf(player: Player): List<String> = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
+
+    /** Puts [player]'s items in [order] (their indices now); the one that plays plays on. */
+    private fun reorder(player: Player, order: List<Int>) {
+        if (order.size < 2 || order == order.indices.toList()) return
+        val items = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+        val current = player.currentMediaItemIndex
+        val place = order.indexOf(current)
+        player.removeMediaItems(current + 1, items.size)
+        player.removeMediaItems(0, current)
+        player.addMediaItems(0, order.take(place).map(items::get))
+        player.addMediaItems(order.drop(place + 1).map(items::get))
+    }
+
+    /** A new queue as it goes to the session's player: already shuffled when [shuffle] is on. */
+    private fun newQueue(
+        items: List<MediaItem>,
+        start: Int,
+        positionMs: Long,
+        shuffle: Boolean = local.shuffleModeEnabled,
+    ): MediaSession.MediaItemsWithStartPosition {
+        // A PC shuffles by itself; what it can't know is what a car asked for.
+        val here = session?.player !== pc
+        if (here) original = if (shuffle) items.map { it.mediaId } else null
+        if (!shuffle || items.size < 2) return MediaSession.MediaItemsWithStartPosition(items, start, positionMs)
+        val order = shuffledOrder(items.size, if (start in items.indices) start else items.indices.random())
+        return MediaSession.MediaItemsWithStartPosition(order.map(items::get), 0, positionMs)
     }
 
     /* ------------------------------ Phone output ------------------------------ */
@@ -320,6 +476,8 @@ class PlaybackService : MediaLibraryService() {
             .setAudioAttributes(MUSIC, false)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+            // Shuffled or not, the queue plays in its own order ([shuffling] puts it in one).
+            .apply { setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(0)) }
     }
 
     /** [player] plays for the session: it's the one saved, counted, shown, and it handles audio focus. */
@@ -335,6 +493,8 @@ class PlaybackService : MediaLibraryService() {
         player.addListener(stopAfterLocalTrack)
         player.addListener(widget)
         player.addListener(soundTags)
+        player.addListener(skipBroken)
+        player.addListener(shuffling)
         soundTags.onTracksChanged(player.currentTracks)
     }
 
@@ -345,6 +505,8 @@ class PlaybackService : MediaLibraryService() {
         player.removeListener(stopAfterLocalTrack)
         player.removeListener(widget)
         player.removeListener(soundTags)
+        player.removeListener(skipBroken)
+        player.removeListener(shuffling)
         player.setAudioAttributes(MUSIC, false)
         player.setHandleAudioBecomingNoisy(false)
     }
@@ -356,7 +518,8 @@ class PlaybackService : MediaLibraryService() {
         val ready = state is UsbExclusiveState.Ready || state is UsbExclusiveState.Active
         val wanted = app.usb.activeSession.takeIf { ready }
         if (wanted === usbInUse) return
-        if (usbInUse?.isAlive == false) lostDac()
+        // Switched off in Settings, the DAC is still there: the music goes on through Android.
+        if (state !is UsbExclusiveState.Disabled && usbInUse?.isAlive == false) lostDac()
         switchOutput(wanted)
         if (wanted != null && pausedByUnplug) {
             pausedByUnplug = false
@@ -428,38 +591,27 @@ class PlaybackService : MediaLibraryService() {
             when (step) {
                 CrossfadeStep.None -> Unit
                 CrossfadeStep.Prepare -> readySpare(player, next)
-                is CrossfadeStep.Start -> crossfade(player, next, step.fadeMs)
+                // A next track that can't be played isn't faded into: it's skipped when its turn comes.
+                is CrossfadeStep.Start -> if (readySpare(player, next).playerError == null) crossfade(player, next, step.fadeMs)
             }
         }
     }
 
-    /** The other player with [from]'s queue, modes and shuffle order, paused at the start of track [next]. */
+    /** The other player with [from]'s queue and modes, paused at the start of track [next]. */
     private fun readySpare(from: ExoPlayer, next: Int): ExoPlayer {
         val spare = spare ?: buildPlayer(usb = null).also { spare = it }
         val same = spare.mediaItemCount == from.mediaItemCount && spare.currentMediaItemIndex == next &&
             (0 until from.mediaItemCount).all { spare.getMediaItemAt(it).mediaId == from.getMediaItemAt(it).mediaId }
         if (!same) {
             spare.setMediaItems(List(from.mediaItemCount) { from.getMediaItemAt(it) }, next, 0)
-            spare.repeatMode = from.repeatMode
-            spare.shuffleModeEnabled = from.shuffleModeEnabled
-            if (from.shuffleModeEnabled) spare.setShuffleOrder(shuffleOrderOf(from))
             spare.volume = 0f
             spare.playWhenReady = false
             spare.prepare()
         }
+        // They may have been changed since it was made ready.
+        spare.repeatMode = from.repeatMode
+        spare.shuffleModeEnabled = from.shuffleModeEnabled
         return spare
-    }
-
-    /** [player]'s own shuffled order, so the other player goes on through the queue the same way. */
-    private fun shuffleOrderOf(player: ExoPlayer): ShuffleOrder {
-        val timeline = player.currentTimeline
-        val order = ArrayList<Int>(timeline.windowCount)
-        var i = timeline.getFirstWindowIndex(true)
-        while (i != C.INDEX_UNSET && order.size < timeline.windowCount) {
-            order += i
-            i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, true)
-        }
-        return ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), Random.nextLong())
     }
 
     /**
@@ -486,8 +638,9 @@ class PlaybackService : MediaLibraryService() {
             val start = SystemClock.elapsedRealtime()
             while (true) {
                 val fraction = (SystemClock.elapsedRealtime() - start).toFloat() / fadeMs
-                // A pause, a skip, or the outgoing track's end finishes the blend at once.
-                if (fraction >= 1f || !incoming.playWhenReady || incoming.currentMediaItemIndex != next || !outgoing.playWhenReady) break
+                // A pause, a skip, a call that takes the audio, or the outgoing track's end finishes the blend at once.
+                val silenced = incoming.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                if (fraction >= 1f || silenced || !incoming.playWhenReady || incoming.currentMediaItemIndex != next || !outgoing.playWhenReady) break
                 val (out, inc) = crossfadeVolumes(fraction)
                 outgoing.volume = out
                 incoming.volume = inc
@@ -527,6 +680,7 @@ class PlaybackService : MediaLibraryService() {
                 pendingHandOver = phoneQueue()
             }
             local.pause()
+            pausedByUnplug = false
             session.player = pc
             updateWidget()
             updateHeart()
@@ -560,30 +714,38 @@ class PlaybackService : MediaLibraryService() {
     private fun moveTo(target: PairedPc) {
         val connection = app.remote.connection
         val current = connection.session.value?.takeIf { it.reached }
+        if (current?.pc?.id == target.id) {
+            // It plays there already: connect again only if it's lost (it may have a new address).
+            if (!current.connected) connection.begin(target)
+            return
+        }
         movingFromPhone = current == null
         pendingHandOver = when {
             // From one PC to another: whatever played goes on there, if it was the phone's.
-            current != null -> {
-                val ids = pc.rows.mapNotNull { app.remote.files.trackIdIn(it.path) }
-                val index = app.library.index.value
-                val tracks = ids.mapNotNull { index?.track(it) }
-                val playing = current.state?.track?.path?.let(app.remote.files::trackIdIn)
-                if (tracks.isEmpty()) {
-                    null
-                } else {
-                    connection.send(PcCommand.simple("pause"))
-                    HandOver(tracks.map { it.toMediaItem() }, tracks.indexOfFirst { it.id == playing }.coerceAtLeast(0), connection.positionNow())
-                }
-            }
+            current != null -> phoneTracksOn(current)?.also { connection.send(PcCommand.simple("pause")) }
             else -> null
         }
         app.remote.files.start()
         connection.begin(target)
     }
 
+    /** The phone's tracks in the queue of the PC that [remote] follows, and where it is in them; null without any. */
+    private fun phoneTracksOn(remote: RemoteSession): HandOver? {
+        val index = app.library.index.value ?: return null
+        val rows = pc.rows.mapNotNull { row -> app.remote.files.trackIdIn(row.path)?.let(index::track)?.let { row.id to it } }
+        if (rows.isEmpty()) return null
+        // By the row, not the track: it can be in the queue twice.
+        val playing = rows.indexOfFirst { it.first == remote.state?.currentId }
+        return HandOver(
+            rows.map { it.second.toMediaItem() },
+            playing.coerceAtLeast(0),
+            if (playing >= 0) app.remote.connection.positionNow() else 0,
+        )
+    }
+
     /** Sends a queue of phone tracks to the PC; false when it can't go yet. */
     private fun handOver(target: PairedPc, request: HandOver): Boolean {
-        val address = PhoneFileServer.addressTowards(target.host, target.port) ?: return false
+        val address = app.remote.connection.phoneAddress ?: PhoneFileServer.addressTowards(target.host, target.port) ?: return false
         app.remote.files.start()
         val index = app.library.index.value
         // The PC takes so many tracks at most: a window around the one to play.
@@ -620,15 +782,15 @@ class PlaybackService : MediaLibraryService() {
     private fun takeBack() {
         val connection = app.remote.connection
         val remote = connection.session.value ?: return
-        val playing = remote.state?.track?.path?.let(app.remote.files::trackIdIn)
-        val position = connection.positionNow()
-        val index = app.library.index.value
-        val tracks = pc.rows.mapNotNull { row -> app.remote.files.trackIdIn(row.path)?.let { index?.track(it) } }
+        val phoneTrackPlays = remote.state?.track?.path?.let(app.remote.files::trackIdIn) != null
+        val queue = phoneTracksOn(remote).takeIf { phoneTrackPlays }
         val wasPlaying = remote.state?.isPlaying == true
-        connection.send(PcCommand.simple("pause"))
+        // A PC that never answered plays its own music on: this phone had nothing to do with it.
+        if (remote.reached) connection.send(PcCommand.simple("pause"))
         connection.end()
-        if (playing != null && tracks.isNotEmpty()) {
-            local.setMediaItems(tracks.map { it.toMediaItem() }, tracks.indexOfFirst { it.id == playing }.coerceAtLeast(0), position)
+        if (queue != null) {
+            local.setMediaItems(queue.items, queue.start, queue.positionMs)
+            if (local.shuffleModeEnabled) original = idsOf(local)
             local.prepare()
             if (wasPlaying) local.play()
         }
@@ -745,12 +907,15 @@ class PlaybackService : MediaLibraryService() {
     private fun save() {
         pendingSave?.cancel()
         if (!::local.isInitialized) return
+        // Stopped before the saved queue was back: it's still the one to keep.
+        if (!restored && local.mediaItemCount == 0) return
         val queue = SavedQueue(
             trackIds = List(local.mediaItemCount) { local.getMediaItemAt(it).mediaId.toLongOrNull() ?: -1L },
             index = local.currentMediaItemIndex,
             positionMs = local.currentPosition,
             repeatMode = local.repeatMode,
             shuffle = local.shuffleModeEnabled,
+            original = original?.map { it.toLongOrNull() ?: -1L },
         )
         writes.launch { store.save(queue) }
     }
@@ -758,15 +923,29 @@ class PlaybackService : MediaLibraryService() {
     /** Puts the saved queue back, paused, unless something is playing already. */
     private suspend fun restore() {
         if (local.mediaItemCount > 0) return
-        val saved = withContext(Dispatchers.IO) { store.load() } ?: return
+        val saved = withContext(Dispatchers.IO) { store.load() }
+        if (saved == null) {
+            restored = true
+            return
+        }
         val resumed = resume(saved) ?: return
+        restored = true
         // The player may have been rebuilt meanwhile (a DAC came up): the one in use now.
         val player = local
         if (player.mediaItemCount > 0) return
         player.setMediaItems(resumed.mediaItems, resumed.startIndex, resumed.startPositionMs)
-        player.repeatMode = saved.repeatMode
-        player.shuffleModeEnabled = saved.shuffle
+        restoreModes(saved)
         player.prepare()
+    }
+
+    /** The saved queue is back, or there was none: from now on an empty queue is one to save. */
+    private var restored = false
+
+    private fun restoreModes(saved: SavedQueue) {
+        local.repeatMode = saved.repeatMode
+        // With its original order known the queue is shuffled already, and stays as it was.
+        original = saved.original?.takeIf { saved.shuffle }?.map(Long::toString)
+        local.shuffleModeEnabled = saved.shuffle
     }
 
     /** The saved queue as playable items, without the tracks that left the phone since. */
@@ -865,7 +1044,14 @@ class PlaybackService : MediaLibraryService() {
             val item = mediaItems.singleOrNull()
             val spoken = item?.let(::spokenRequestOf)
             val carId = item?.mediaId?.takeIf(::isCarId)
-            if (spoken == null && carId == null) return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            if (spoken == null && carId == null) {
+                return Futures.transform(
+                    super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs),
+                    { queue -> newQueue(queue.mediaItems, queue.startIndex, queue.startPositionMs, shuffle = mediaSession.player !== pc && local.shuffleModeEnabled) },
+                    // At once: what the controller asks for next comes after the new queue.
+                    MoreExecutors.directExecutor(),
+                )
+            }
             return Futures.transform(
                 carLibrary(),
                 { car ->
@@ -876,7 +1062,7 @@ class PlaybackService : MediaLibraryService() {
                         throw IllegalArgumentException(message)
                     }
                     mediaSession.player.shuffleModeEnabled = pick.shuffle
-                    MediaSession.MediaItemsWithStartPosition(pick.tracks.map { it.toMediaItem() }, pick.start, 0)
+                    newQueue(pick.tracks.map { it.toMediaItem() }, pick.start, 0, pick.shuffle)
                 },
                 ContextCompat.getMainExecutor(this@PlaybackService),
             )
@@ -923,14 +1109,29 @@ class PlaybackService : MediaLibraryService() {
             scope.launch {
                 val saved = withContext(Dispatchers.IO) { store.load() }
                 val resumed = saved?.let { resume(it) }
-                if (resumed != null) result.set(resumed) else result.setException(IllegalStateException("No saved queue"))
+                if (resumed != null) {
+                    if (isForPlayback) restoreModes(saved)
+                    result.set(resumed)
+                } else {
+                    result.setException(IllegalStateException("No saved queue"))
+                    letForegroundGo()
+                }
             }
             return result
         }
     }
+
+    companion object {
+        /** The service while it runs, for the widget's buttons. */
+        var running: PlaybackService? = null
+            private set
+    }
 }
 
 private const val WIDGET_COVER_PX = 256
+
+/** The notification while a play button starts Pixeltone; Media3's takes its place. */
+private const val STARTING_CHANNEL = "starting"
 
 /** How long a car waits for the library to be read, and then for today's mixes. */
 private const val LIBRARY_WAIT_MS = 20_000L

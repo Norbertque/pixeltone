@@ -100,6 +100,16 @@
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
 
+        <!-- Play on headphones, or on Android's card for the last player, once Pixeltone is closed. -->
+        <receiver
+            android:name=".playback.PlayButtonReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".update.InstallReceiver"
             android:exported="false" />

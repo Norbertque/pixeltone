@@ -13,9 +13,12 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.norbertque.pixeltone.library.MediaStoreLibrary
 import io.github.norbertque.pixeltone.library.albumArtUri
+import java.io.IOException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -36,6 +39,7 @@ class PcPlayer(
     private var session: RemoteSession? = null
     private var fetchedVersion: Long? = null
     private var fetchedFor: String? = null
+    private var fetching: Job? = null
 
     /** The PC's queue as last fetched. */
     var rows: List<PcQueueRow> = emptyList()
@@ -48,45 +52,63 @@ class PcPlayer(
                 val state = current?.state
                 if (current == null) {
                     rows = emptyList()
+                    playlist = emptyList()
+                    fetching?.cancel()
                     fetchedVersion = null
                     fetchedFor = null
+                } else if (!current.connected) {
+                    // Pixeltone may have been restarted there, counting its queue's versions anew.
+                    fetchedVersion = null
                 } else if (state != null && (state.queueVersion != fetchedVersion || current.pc.id != fetchedFor)) {
                     fetchedVersion = state.queueVersion
                     fetchedFor = current.pc.id
-                    fetchQueue(current.pc, state.queueVersion)
+                    fetchQueue(current.pc)
                 }
                 invalidateState()
             }
         }
     }
 
-    private fun fetchQueue(pc: PairedPc, version: Long) {
-        scope.launch {
-            val all = ArrayList<PcQueueRow>()
-            runCatching {
-                while (true) {
-                    val page = remote.connection.queue(pc, all.size, QUEUE_PAGE)
-                    all += page
-                    if (page.size < QUEUE_PAGE) break
+    /** Gets the PC's queue, again after a failure, until there's a newer one to get. */
+    private fun fetchQueue(pc: PairedPc) {
+        fetching?.cancel()
+        fetching = scope.launch {
+            while (true) {
+                val all = ArrayList<PcQueueRow>()
+                try {
+                    while (true) {
+                        val page = remote.connection.queue(pc, all.size, QUEUE_PAGE)
+                        all += page
+                        if (page.size < QUEUE_PAGE) break
+                    }
+                } catch (_: IOException) {
+                    delay(QUEUE_RETRY_MS)
+                    continue
                 }
-            }.onFailure { return@launch }
-            if (fetchedVersion == version && fetchedFor == pc.id) {
-                rows = all
+                // The queue may have changed between two pages: a row that moved comes twice.
+                rows = all.distinctBy { it.id }
+                playlist = rows.map { row ->
+                    MediaItemData.Builder(row.id)
+                        .setMediaItem(item(row))
+                        .setDurationUs(row.durationMs?.let { (it * 1000).toLong() } ?: C.TIME_UNSET)
+                        .setIsSeekable(true)
+                        .build()
+                }
                 invalidateState()
+                break
             }
         }
     }
+
+    /** [rows] as Media3 has them. */
+    private var playlist: List<MediaItemData> = emptyList()
 
     override fun getState(): State {
         val current = session
         val state = current?.state
-        val playlist = rows.map { row ->
-            MediaItemData.Builder(row.id)
-                .setMediaItem(item(row))
-                .setDurationUs(row.durationMs?.let { (it * 1000).toLong() } ?: C.TIME_UNSET)
-                .setIsSeekable(true)
-                .build()
-        }
+        // By the track's id: right after a change the rows are still those of the queue before it.
+        val index = rows.indexOfFirst { it.id == state?.currentId }.takeIf { it >= 0 }
+            ?: (state?.queueIndex ?: 0).coerceIn(0, maxOf(0, rows.lastIndex))
         val commands = Player.Commands.Builder().addAll(
             COMMAND_PLAY_PAUSE,
             COMMAND_STOP,
@@ -114,10 +136,13 @@ class PcPlayer(
                     else -> STATE_READY
                 },
             )
-            .setCurrentMediaItemIndex(
-                if (playlist.isEmpty()) C.INDEX_UNSET else (state?.queueIndex ?: 0).coerceIn(0, playlist.lastIndex),
+            .setCurrentMediaItemIndex(if (playlist.isEmpty()) C.INDEX_UNSET else index)
+            // As of now, not live: Media3 tells a jump by what the state before this one said.
+            .setContentPositionMs(
+                remote.connection.positionNow().let { now ->
+                    if (state?.isPlaying == true) PositionSupplier.getExtrapolating(now, 1f) else PositionSupplier.getConstant(now)
+                },
             )
-            .setContentPositionMs { remote.connection.positionNow() }
             .setRepeatMode(
                 when (state?.repeat) {
                     "all" -> REPEAT_MODE_ALL
@@ -219,6 +244,11 @@ class PcPlayer(
 
     override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> = stepVolume(-1)
 
+    override fun handleSetDeviceMuted(muted: Boolean, flags: Int): ListenableFuture<*> {
+        if (session?.volume != null) remote.connection.setMuted(muted)
+        return Futures.immediateVoidFuture()
+    }
+
     private fun stepVolume(direction: Int): ListenableFuture<*> {
         val volume = session?.volume ?: return Futures.immediateVoidFuture()
         remote.connection.setVolume((volume.db + direction * VOLUME_STEP_DB).coerceIn(volume.min, volume.max))
@@ -232,6 +262,7 @@ class PcPlayer(
 
     private companion object {
         const val QUEUE_PAGE = 500
+        const val QUEUE_RETRY_MS = 2_000L
         /** One press of a volume key: 2 dB on the PC. */
         const val VOLUME_STEP_DB = 2f
     }

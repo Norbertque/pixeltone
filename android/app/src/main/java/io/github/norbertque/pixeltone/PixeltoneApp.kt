@@ -32,6 +32,8 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -49,6 +51,10 @@ class PixeltoneApp : Application(), ImageLoaderFactory {
     val history: History by lazy { History(File(filesDir, "history.jsonl")) }
     val lyrics: LyricsFinder by lazy { LyricsFinder(this) }
     val sleep = SleepTimer()
+
+    /** What the phone couldn't play, in words for the user. */
+    val playbackErrors = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
     /** Today's mix and the genres' mixes; null until the library has been read. */
     val mixes: StateFlow<Mixes?> by lazy {
         mixesOf(library.index, history.listens, lists.lists)

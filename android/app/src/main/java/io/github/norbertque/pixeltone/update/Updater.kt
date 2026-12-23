@@ -29,6 +29,9 @@ sealed interface UpdateState {
     data class Available(val info: UpdateInfo) : UpdateState
     data class Downloading(val info: UpdateInfo, val progress: Float) : UpdateState
     data object Installing : UpdateState
+
+    /** Android wants the user to confirm: [ask] is its page, to be opened while Pixeltone is in front. */
+    data class Confirm(val ask: Intent) : UpdateState
     data class Failed(val message: String) : UpdateState
 }
 
@@ -117,11 +120,22 @@ class Updater(private val context: Context, private val feedUrl: String, private
                     download(info) { current.value = UpdateState.Downloading(info, it) }
                 }
                 current.value = UpdateState.Installing
-                withContext(Dispatchers.IO) { install(apk) }
+                // The installer keeps its own copy: this one only takes up space.
+                withContext(Dispatchers.IO) { try { install(apk) } finally { apk.delete() } }
             } catch (e: Exception) {
                 current.value = UpdateState.Failed(e.message ?: e.javaClass.simpleName)
             }
         }
+    }
+
+    /** Android's installer has a page to confirm the update on; it's opened from the app's own screen. */
+    fun confirm(ask: Intent) {
+        current.value = UpdateState.Confirm(ask)
+    }
+
+    /** The installer's page is open: it answers through [installFinished]. */
+    fun confirmShown() {
+        if (current.value is UpdateState.Confirm) current.value = UpdateState.Installing
     }
 
     /** Android's installer reports here through [InstallReceiver]; null means done or cancelled. */
@@ -187,7 +201,20 @@ class Updater(private val context: Context, private val feedUrl: String, private
 
     private fun install(apk: File) {
         val installer = context.packageManager.packageInstaller
-        val sessionId = installer.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        // Too little space shows at once, not halfway through.
+        params.setSize(apk.length())
+        val sessionId = installer.createSession(params)
+        try {
+            hand(apk, installer, sessionId)
+        } catch (e: Exception) {
+            // An abandoned session would keep its half of the APK.
+            runCatching { installer.abandonSession(sessionId) }
+            throw e
+        }
+    }
+
+    private fun hand(apk: File, installer: PackageInstaller, sessionId: Int) {
         installer.openSession(sessionId).use { session ->
             apk.inputStream().use { input ->
                 session.openWrite("pixeltone.apk", 0, apk.length()).use { output ->

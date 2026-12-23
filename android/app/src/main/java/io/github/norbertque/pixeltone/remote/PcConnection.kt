@@ -4,15 +4,19 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import io.github.norbertque.pixeltone.playback.MAX_CROSSFADE_MS
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
 import java.security.cert.CertificateException
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -25,7 +29,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
+import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -50,6 +58,8 @@ data class RemoteSession(
     val jam: PcJam? = null,
     /** As a guest: this phone's place in the jam. */
     val guest: GuestView? = null,
+    /** How often the PC's position turned out to be elsewhere than this phone had worked out. */
+    val positionJumps: Int = 0,
 )
 
 class RemoteException(message: String) : IOException(message)
@@ -63,7 +73,29 @@ sealed interface JoinOutcome {
     data class Waiting(val requestId: String) : JoinOutcome
 
     data class Refused(val message: String) : JoinOutcome
+
+    /** The PC didn't answer; whatever was asked still stands. */
+    data class Unreachable(val message: String) : JoinOutcome
 }
+
+/**
+ * Whether the PC went from the state [before] to [now] because a track ended, [leftMs] into it:
+ * it goes on to another one, or starts the same one again. A PC that crossfades moves on up to
+ * [MAX_CROSSFADE_MS] before the end (never earlier than half the track, by Windows' rules).
+ */
+internal fun trackEnded(before: PcState?, leftMs: Long, now: PcState): Boolean {
+    val duration = before?.track?.durationMs?.toLong()?.takeIf { it > 0 } ?: return false
+    if (!before.isPlaying || before.currentId == null) return false
+    val remaining = duration - leftMs
+    return if (now.currentId != before.currentId) {
+        remaining <= minOf((MAX_CROSSFADE_MS + TRACK_END_MS).toLong(), duration / 2)
+    } else {
+        remaining <= TRACK_END_MS && now.positionMs <= TRACK_END_MS
+    }
+}
+
+/** How far off the end of a track the phone's idea of the PC's position may be. */
+private const val TRACK_END_MS = 2_000
 
 /** A phone track to send to a jam. */
 class UploadSource(
@@ -90,6 +122,8 @@ class PcConnection(
     private val guest: Boolean = false,
     /** How long a PC has to answer for the first time before it counts as not there. */
     private val firstConnectMs: Long = FIRST_CONNECT_MS,
+    /** How long a PC that had answered may be out of reach before the session ends. */
+    private val giveUpMs: Long = GIVE_UP_MS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -112,6 +146,11 @@ class PcConnection(
     /** As a guest: why the jam is over for this phone ("ended", "removed"). */
     val jamClosed: SharedFlow<String> = closed.asSharedFlow()
 
+    private val ended = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** A track played to its end on the PC (the next one, or the same one again, has just started). */
+    val trackEnds: SharedFlow<Unit> = ended.asSharedFlow()
+
     /** Uploads take their time: a long track over Wi-Fi. */
     private val uploads: OkHttpClient = base.newBuilder()
         .writeTimeout(60, TimeUnit.SECONDS)
@@ -128,6 +167,14 @@ class PcConnection(
     private var socket: WebSocket? = null
     private var generation = 0
     private var reconnectJob: Job? = null
+
+    /** Since when the PC is out of reach (elapsed realtime); null while connected. */
+    private var lostAt: Long? = null
+
+    /** This phone's own address on the way to the PC, as the open connection has it. */
+    @Volatile
+    var phoneAddress: String? = null
+        private set
     private val volumeRequests = MutableSharedFlow<Float>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     init {
@@ -212,36 +259,37 @@ class PcConnection(
     /* --------------------------------- Jam --------------------------------- */
 
     /** Asks to join the jam of [invite] as [name]. */
-    suspend fun join(invite: JamInvite, name: String): JoinOutcome = withContext(Dispatchers.IO) {
+    suspend fun join(invite: JamInvite, name: String): JoinOutcome = ask(invite) {
         val body = RemoteJson.encodeToString(
             JoinRequest.serializer(),
             JoinRequest(secret = invite.secret, deviceId = paired.deviceId, name = name),
         ).toRequestBody(JSON)
-        val request = Request.Builder().url(url(invite.host, invite.port, "/v1/jam/join")).post(body).build()
-        joinOutcome(invite, request)
+        joinOutcome(invite, Request.Builder().url(url(invite.host, invite.port, "/v1/jam/join")).post(body).build())
     }
 
     /** Where a rejoin request stands: [JoinOutcome.Waiting] while the owner hasn't answered. */
-    suspend fun rejoinStatus(invite: JamInvite, requestId: String): JoinOutcome = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url(invite.host, invite.port, "/v1/jam/requests/$requestId")).build()
-        joinOutcome(invite, request, asking = true)
+    suspend fun rejoinStatus(invite: JamInvite, requestId: String): JoinOutcome = ask(invite) {
+        joinOutcome(invite, Request.Builder().url(url(invite.host, invite.port, "/v1/jam/requests/$requestId")).build(), asking = true)
+    }
+
+    /** What [question] brings; anything that goes wrong on the way (also half an answer) is an outcome too. */
+    private suspend fun ask(invite: JamInvite, question: () -> JoinOutcome): JoinOutcome = withContext(Dispatchers.IO) {
+        try {
+            question()
+        } catch (e: IOException) {
+            if (generateSequence<Throwable>(e) { it.cause }.any { it is CertificateException }) {
+                JoinOutcome.Refused("That isn't the PC the code belongs to. Scan it again on the same Wi-Fi.")
+            } else {
+                JoinOutcome.Unreachable("Can't reach ${invite.pcName}. Is this phone on the same Wi-Fi?")
+            }
+        } catch (_: IllegalArgumentException) {
+            // An address that is none, or an answer this version can't read.
+            JoinOutcome.Refused("Joining failed. Scan the code again, and update Pixeltone here and on the PC.")
+        }
     }
 
     private fun joinOutcome(invite: JamInvite, request: Request, asking: Boolean = false): JoinOutcome {
-        val call = PcTls.pinned(base, invite.fingerprint).newCall(request)
-        val response = try {
-            call.execute()
-        } catch (e: IOException) {
-            val certificate = generateSequence<Throwable>(e) { it.cause }.any { it is CertificateException }
-            return JoinOutcome.Refused(
-                if (certificate) {
-                    "That isn't the PC the code belongs to. Scan it again on the same Wi-Fi."
-                } else {
-                    "Can't reach ${invite.pcName}. Is this phone on the same Wi-Fi?"
-                },
-            )
-        }
-        return response.use { resp ->
+        return PcTls.pinned(base, invite.fingerprint).newCall(request).execute().use { resp ->
             when (resp.code) {
                 200 -> {
                     val answer = RemoteJson.decodeFromString(JoinResponse.serializer(), resp.body.string())
@@ -281,7 +329,7 @@ class PcConnection(
     suspend fun libraryAlbum(pc: PairedPc, id: Long): PcLibraryAlbumDetail =
         get(pc, "/v1/library/albums/$id", PcLibraryAlbumDetail.serializer())
 
-    /** Sends a phone track to the jam (the PC keeps a copy); [progress] gets the bytes sent. */
+    /** Sends a phone track to the jam (the PC keeps a copy); [progress] gets the bytes sent. Cancelling it stops the transfer. */
     suspend fun upload(pc: PairedPc, source: UploadSource, progress: (Long) -> Unit) = withContext(Dispatchers.IO) {
         val target = HttpUrl.Builder()
             .scheme("https")
@@ -316,10 +364,23 @@ class PcConnection(
             }
         }
         val request = Request.Builder().url(target).header("Authorization", "Bearer ${pc.token}").post(body).build()
-        PcTls.pinned(uploads, pc.fingerprint).newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw RemoteException(resp.body.string().trim().ifEmpty { "The PC didn't take the track (HTTP ${resp.code})." })
+        val call = PcTls.pinned(uploads, pc.fingerprint).newCall(request)
+        // The transfer blocks its thread and knows nothing of coroutines: this one hears of a cancellation.
+        val stopper = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
             }
+        }
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw RemoteException(resp.body.string().trim().ifEmpty { "The PC didn't take the track (HTTP ${resp.code})." })
+                }
+            }
+        } finally {
+            stopper.cancel()
         }
     }
 
@@ -327,7 +388,11 @@ class PcConnection(
         withContext(Dispatchers.IO) {
             PcTls.pinned(base, pc.fingerprint).newCall(authorized(pc, path).build()).execute().use { resp ->
                 if (!resp.isSuccessful) throw RemoteException("The PC didn't answer (HTTP ${resp.code}).")
-                RemoteJson.decodeFromString(serializer, resp.body.string())
+                try {
+                    RemoteJson.decodeFromString(serializer, resp.body.string())
+                } catch (_: SerializationException) {
+                    throw RemoteException("The PC's answer can't be read. Update Pixeltone on this phone and on the PC.")
+                }
             }
         }
 
@@ -343,6 +408,8 @@ class PcConnection(
         closeSocket()
         positionMs = 0.0
         positionAt = SystemClock.elapsedRealtime()
+        lostAt = null
+        phoneAddress = null
         currentSession.value = RemoteSession(pc = pc)
         val gen = ++generation
         open(pc, gen, attempt = 0)
@@ -378,9 +445,17 @@ class PcConnection(
     }
 
     fun setVolume(db: Float) {
+        // The PC takes a level without unmuting (a DAC stays silent): turning it up means hearing it.
+        if (currentSession.value?.volume?.muted == true) send(PcCommand.setMuted(false))
         volumeChangedAt = SystemClock.elapsedRealtime()
         currentSession.update { s -> s?.copy(volume = s.volume?.copy(db = db, muted = false)) }
         volumeRequests.tryEmit(db)
+    }
+
+    fun setMuted(muted: Boolean) {
+        volumeChangedAt = SystemClock.elapsedRealtime()
+        currentSession.update { s -> s?.copy(volume = s.volume?.copy(muted = muted)) }
+        send(PcCommand.setMuted(muted))
     }
 
     /** Where the PC is now, as far as this phone knows (right after a seek, before it says). */
@@ -390,13 +465,8 @@ class PcConnection(
     }
 
     /** A page of the PC's queue. */
-    suspend fun queue(pc: PairedPc, offset: Int, limit: Int): List<PcQueueRow> = withContext(Dispatchers.IO) {
-        val request = authorized(pc, "/v1/queue?offset=$offset&limit=$limit").build()
-        PcTls.pinned(base, pc.fingerprint).newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) throw RemoteException("The PC didn't send its queue (HTTP ${resp.code}).")
-            RemoteJson.decodeFromString(ListSerializer(PcQueueRow.serializer()), resp.body.string())
-        }
-    }
+    suspend fun queue(pc: PairedPc, offset: Int, limit: Int): List<PcQueueRow> =
+        get(pc, "/v1/queue?offset=$offset&limit=$limit", ListSerializer(PcQueueRow.serializer()))
 
     /** A cover the PC names by [key], as its bytes. */
     fun cover(pc: PairedPc, key: String): ByteArray {
@@ -413,13 +483,25 @@ class PcConnection(
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(15, TimeUnit.SECONDS)
+            .eventListener(
+                object : EventListener() {
+                    override fun connectionAcquired(call: Call, connection: Connection) {
+                        if (current(gen)) phoneAddress = connection.socket().localAddress?.hostAddress?.substringBefore('%')
+                    }
+                },
+            )
             .build()
         val request = authorized(pc, "/v1/ws").build()
         val ws = client.newWebSocket(
             request,
             object : WebSocketListener() {
+                /** Tries so far without an answer: a connection that worked starts the count anew. */
+                private var tries = attempt
+
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (!current(gen)) return
+                    tries = 0
+                    synchronized(this@PcConnection) { lostAt = null }
                     currentSession.update { it?.copy(connected = true, reached = true) }
                 }
 
@@ -433,12 +515,12 @@ class PcConnection(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    dropped(pc, gen, attempt, null)
+                    dropped(pc, gen, tries, null)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     val certificateRejected = generateSequence(t) { it.cause }.any { it is CertificateException }
-                    dropped(pc, gen, attempt, response?.code ?: if (certificateRejected) CERT_FAILURE else null)
+                    dropped(pc, gen, tries, response?.code ?: if (certificateRejected) CERT_FAILURE else null)
                 }
             },
         )
@@ -448,9 +530,11 @@ class PcConnection(
     }
 
     private fun dropped(pc: PairedPc, gen: Int, attempt: Int, code: Int?) {
-        synchronized(this) {
+        val lostFor = synchronized(this) {
             if (!current(gen)) return
             socket = null
+            val now = SystemClock.elapsedRealtime()
+            now - (lostAt ?: now.also { lostAt = it })
         }
         when (code) {
             401 if guest -> {
@@ -472,6 +556,13 @@ class PcConnection(
                 end()
             }
             else -> {
+                // Switched off or asleep: playback comes back to the phone instead of waiting there all
+                // night. A guest who walked out of the Wi-Fi may come back to the jam any time.
+                if (!guest && currentSession.value?.reached == true && lostFor >= giveUpMs) {
+                    reports.tryEmit("${pc.name} can't be reached any more. Playback is back on this phone.")
+                    end()
+                    return
+                }
                 currentSession.update { it?.copy(connected = false) }
                 reconnectJob?.cancel()
                 reconnectJob = scope.launch {
@@ -488,13 +579,16 @@ class PcConnection(
     private fun handle(message: PcMessage) {
         when (message) {
             is PcMessage.State -> {
+                if (trackEnded(currentSession.value?.state, positionNow(), message.state)) ended.tryEmit(Unit)
                 positionMs = message.state.positionMs
                 positionAt = SystemClock.elapsedRealtime()
                 currentSession.update { it?.copy(state = message.state) }
             }
             is PcMessage.Position -> {
+                val jumped = abs(message.positionMs - positionNow()) > POSITION_JUMP_MS
                 positionMs = message.positionMs
                 positionAt = SystemClock.elapsedRealtime()
+                if (jumped) currentSession.update { it?.copy(positionJumps = it.positionJumps + 1) }
             }
             is PcMessage.Volume -> currentSession.update { s ->
                 val incoming = message.volume
@@ -563,6 +657,10 @@ class PcConnection(
         val RECONNECT_DELAYS_MS = longArrayOf(500, 1_000, 2_000, 4_000, 8_000)
 
         const val FIRST_CONNECT_MS = 12_000L
+        const val GIVE_UP_MS = 5 * 60_000L
+
+        /** The PC's position may be this far from the phone's reckoning before it counts as a jump. */
+        const val POSITION_JUMP_MS = 1_000
         val JSON = "application/json".toMediaType()
     }
 }

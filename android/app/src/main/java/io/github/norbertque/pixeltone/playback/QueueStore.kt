@@ -1,5 +1,6 @@
 package io.github.norbertque.pixeltone.playback
 
+import io.github.norbertque.pixeltone.library.replaceFile
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,6 +12,8 @@ data class SavedQueue(
     val positionMs: Long,
     val repeatMode: Int,
     val shuffle: Boolean,
+    /** While shuffled: the tracks in their original order ([trackIds] are in the order they play). */
+    val original: List<Long>? = null,
 )
 
 class QueueStore(private val file: File) {
@@ -24,11 +27,13 @@ class QueueStore(private val file: File) {
                 positionMs = json.optLong("positionMs"),
                 repeatMode = json.optInt("repeatMode"),
                 shuffle = json.optBoolean("shuffle"),
+                original = json.optJSONArray("original")?.let { list -> List(list.length()) { list.getLong(it) } },
             )
         } catch (_: Exception) {
             null
         }
 
+    /** Keeps the queue; on a full disk the one saved before stays, and the next change tries again. */
     fun save(queue: SavedQueue) {
         val json = JSONObject()
             .put("trackIds", JSONArray(queue.trackIds))
@@ -36,9 +41,7 @@ class QueueStore(private val file: File) {
             .put("positionMs", queue.positionMs)
             .put("repeatMode", queue.repeatMode)
             .put("shuffle", queue.shuffle)
-        // Written beside the old file and swapped in, so a crash never leaves half a queue.
-        val partial = File(file.parentFile, file.name + ".part")
-        partial.writeText(json.toString())
-        partial.renameTo(file)
+        queue.original?.let { json.put("original", JSONArray(it)) }
+        replaceFile(file, json.toString())
     }
 }

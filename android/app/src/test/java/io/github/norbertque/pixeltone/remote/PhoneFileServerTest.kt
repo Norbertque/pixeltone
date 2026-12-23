@@ -1,7 +1,9 @@
 package io.github.norbertque.pixeltone.remote
 
 import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -59,6 +61,55 @@ class PhoneFileServerTest {
         assertEquals(403, get(url.substringBefore("?auth=") + "?auth=guess").first)
         assertEquals(404, get(server.trackUrl("127.0.0.1", 43)).first)
         assertArrayEquals(byteArrayOf(1, 2, 3), get(server.coverUrl("127.0.0.1", 7)).second)
+    }
+
+    @Test
+    fun `an address opens its own file only`() {
+        // The PC passes addresses on (a jam's guests see its queue): one track's never opens another's.
+        val url = server.trackUrl("127.0.0.1", 41).replace("/file/41", "/file/42")
+        assertEquals(403, get(url).first)
+        assertEquals(403, get(server.trackUrl("127.0.0.1", 7).replace("/file/", "/cover/")).first)
+        assertNull(server.trackIdIn(url))
+    }
+
+    /** Whatever a client does, nothing may escape a worker thread: on Android that ends the app. */
+    @Test
+    fun `survives clients that break off or send nonsense`() {
+        val escaped = CopyOnWriteArrayList<Throwable>()
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> escaped += e }
+        val endless = PhoneFileServer(
+            object : PhoneFiles {
+                override fun track(trackId: Long) = ServedFile(1L shl 30, "audio/flac") {
+                    object : java.io.InputStream() {
+                        override fun read() = 0
+                        override fun read(b: ByteArray, off: Int, len: Int) = len
+                    }
+                }
+
+                override fun cover(albumId: Long): ByteArray? = null
+            },
+        )
+        endless.start()
+        try {
+            fun ask(target: String, afterwards: (Socket) -> Unit) = Socket("127.0.0.1", endless.port).use { socket ->
+                socket.getOutputStream().write("GET $target HTTP/1.1\r\n\r\n".toByteArray())
+                afterwards(socket)
+            }
+            // A seek: the PC closes the connection while the phone still sends.
+            ask(endless.trackUrl("127.0.0.1", 1).substringAfter("${endless.port}")) {
+                it.getInputStream().read(ByteArray(1000))
+                it.setSoLinger(true, 0)
+            }
+            ask("/pc/file/1?auth=%") { it.getInputStream().read() }
+            Thread.sleep(500)
+            assertEquals(emptyList<Throwable>(), escaped.toList())
+            // And it still answers.
+            assertEquals(403, get("http://127.0.0.1:${endless.port}/pc/file/1").first)
+        } finally {
+            endless.stop()
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
     }
 
     @Test

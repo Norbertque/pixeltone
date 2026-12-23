@@ -76,7 +76,14 @@ fun PlayOnSheet(remote: RemoteControl, onDismiss: () -> Unit) {
     val session by remote.connection.session.collectAsStateWithLifecycle()
     val access = rememberLocalNetworkAccess()
     // Finding PCs needs the Wi-Fi's devices: ask as the sheet opens.
-    LaunchedEffect(Unit) { if (!access.allowed) access.ask() }
+    // Once: a refusal stands (also when the phone is turned), and Allow asks again.
+    var asked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!access.allowed && !asked) {
+            asked = true
+            access.ask()
+        }
+    }
     DisposableEffect(access.allowed) {
         val looking = access.allowed
         if (looking) remote.discovery.start()

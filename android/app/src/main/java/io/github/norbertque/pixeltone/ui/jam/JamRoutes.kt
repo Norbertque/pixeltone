@@ -1,6 +1,7 @@
 package io.github.norbertque.pixeltone.ui.jam
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -99,7 +100,10 @@ private fun InJamAsGuest(app: PixeltoneApp, pcName: String) {
         onAddTracks = { adding = true },
         messages = messages,
     )
-    if (adding) AddTracks(app, connection, session) { adding = false }
+    // The owner may take the permission away while the sheet is open.
+    val mayAdd = session?.guest?.permissions?.addTracks != false
+    LaunchedEffect(mayAdd) { if (!mayAdd) adding = false }
+    if (adding && mayAdd) AddTracks(app, connection, session) { adding = false }
     if (leaving) {
         ConfirmDialog(
             title = stringResource(R.string.jam_leave_title),
@@ -135,6 +139,12 @@ fun OwnerJamScreen(app: PixeltoneApp, onBack: () -> Unit) {
     }
     val jam = current.jam
     if (jam == null) {
+        // What was open belonged to the jam that's over, not to the next one.
+        LaunchedEffect(Unit) {
+            adding = false
+            ending = false
+            removing = null
+        }
         StartJamContent(current.pc.name, onStart = { connection.send(PcCommand.simple("jamStart")) }, onBack = onBack)
         return
     }
@@ -206,12 +216,21 @@ private fun AddTracks(app: PixeltoneApp, connection: PcConnection, session: Remo
         object : PcLibrary {
             override suspend fun search(query: String): PcLibraryResults = connection.librarySearch(pc, query)
 
-            override suspend fun albums(): List<PcLibraryAlbum> = connection.libraryAlbums(pc, 0, 1000)
+            override suspend fun albums(): List<PcLibraryAlbum> {
+                val all = ArrayList<PcLibraryAlbum>()
+                do {
+                    val page = connection.libraryAlbums(pc, all.size, ALBUMS_PAGE)
+                    all += page
+                } while (page.size == ALBUMS_PAGE)
+                return all.distinctBy { it.id }
+            }
 
             override suspend fun album(id: Long): PcLibraryAlbumDetail = connection.libraryAlbum(pc, id)
         }
     }
     val guest = connection === app.remote.guestConnection
+    val notSent by app.jam.notSent.collectAsStateWithLifecycle()
+    val notConnected = stringResource(R.string.jam_not_connected, pc.name)
     AddTracksSheet(
         pcName = pc.name,
         pc = library,
@@ -219,7 +238,13 @@ private fun AddTracks(app: PixeltoneApp, connection: PcConnection, session: Remo
         phone = index,
         phoneAllowed = allowed,
         onAllowPhone = { ask.launch(AUDIO_PERMISSION) },
-        onAddFromPc = { connection.send(PcCommand.queueAdd(it)) },
+        onAddFromPc = { ids ->
+            connection.send(PcCommand.queueAdd(ids)).also { sent ->
+                // Over the sheet, where the page's own messages can't be seen.
+                if (!sent) Toast.makeText(context, notConnected, Toast.LENGTH_SHORT).show()
+            }
+        },
+        notSent = notSent,
         onSendFromPhone = { app.jam.send(it, connection) },
         onDismiss = onDismiss,
     )
@@ -242,3 +267,6 @@ private fun rememberQueue(connection: PcConnection, session: RemoteSession?): Pa
 }
 
 private const val UP_NEXT = 300
+
+/** Albums of the PC's library asked for at a time (the most it gives). */
+private const val ALBUMS_PAGE = 1000

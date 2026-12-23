@@ -7,7 +7,11 @@ import android.content.pm.PackageInstaller
 import androidx.core.content.IntentCompat
 import io.github.norbertque.pixeltone.PixeltoneApp
 
-/** Hears from Android's installer: shows its confirmation, then reports how it went. */
+/**
+ * Hears from Android's installer: passes its confirmation on, then reports how it went. The
+ * confirmation opens from Pixeltone's screen, since Android doesn't let an app in the background
+ * open one.
+ */
 class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val updater = (context.applicationContext as PixeltoneApp).updater
@@ -15,7 +19,7 @@ class InstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
                 if (confirm != null) {
-                    context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    updater.confirm(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 } else {
                     updater.installFinished("Android didn't ask to confirm the update.")
                 }

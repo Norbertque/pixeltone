@@ -7,16 +7,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.norbertque.pixeltone.R
 import io.github.norbertque.pixeltone.update.UpdateInfo
 import io.github.norbertque.pixeltone.update.UpdateState
 
 /** Offers a newer build and shows its download; nothing while there's none. */
 @Composable
-fun UpdateDialog(state: UpdateState, currentVersion: String, onUpdate: (UpdateInfo) -> Unit, onDismiss: () -> Unit) {
+fun UpdateDialog(state: UpdateState, currentVersion: String, onUpdate: (UpdateInfo) -> Unit, onDismiss: () -> Unit, onConfirmShown: () -> Unit = {}) {
     when (state) {
         UpdateState.Idle, UpdateState.Installing -> Unit
+        is UpdateState.Confirm -> {
+            val context = LocalContext.current
+            // At once when Pixeltone is in front, else when it's back there.
+            LifecycleResumeEffect(state) {
+                context.startActivity(state.ask)
+                onConfirmShown()
+                onPauseOrDispose {}
+            }
+        }
         is UpdateState.Available -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.update_title)) },

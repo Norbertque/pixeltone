@@ -131,6 +131,7 @@
     <string name="jam_joined">%1$s joined the jam</string>
     <string name="jam_left">%1$s left the jam</string>
     <string name="jam_open">Open</string>
+    <string name="jam_not_connected">Not connected to %1$s right now. Try again in a moment.</string>
     <string name="jam_link_invalid">That jam link isn’t complete. Scan the code again.</string>
     <plurals name="jam_remove_tracks">
         <item quantity="one">Their upcoming track will be removed too.</item>
@@ -404,4 +405,8 @@
     <!-- Android Auto -->
     <string name="car_no_access">Open Pixeltone on your phone and allow access to your music.</string>
     <string name="car_nothing_found">Nothing in your library goes by “%1$s”.</string>
+    <!-- Playback: a track that can't be played, and the notification while a play button starts Pixeltone. -->
+    <string name="cant_play">Can’t play “%1$s”.</string>
+    <string name="starting">Starting…</string>
+    <string name="starting_channel">Starting playback</string>
 </resources>
