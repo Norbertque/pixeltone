@@ -213,7 +213,7 @@ impl LyricsService {
                 let found = match self.lrclib.find(&query) {
                     Ok(found) => found,
                     Err(e) => {
-                        // Offline or the service is down: try again next time.
+                        // Offline, or the service is down or busy: try again next time.
                         tracing::debug!("LRCLIB: {e}");
                         return None;
                     }

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use ureq::Agent;
+use ureq::http::StatusCode;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -57,7 +58,8 @@ impl Lrclib {
         }
     }
 
-    /// The best match for a track; `None` when LRCLIB doesn't know it.
+    /// The best match for a track; `None` when LRCLIB doesn't know it, an error when it can't
+    /// say (busy, down, offline).
     pub fn find(&self, q: &Query) -> Result<Option<Track>, ureq::Error> {
         // The exact signature first (LRCLIB allows a couple of seconds on the duration).
         if let (false, Some(duration)) = (q.album.is_empty(), q.duration_s) {
@@ -69,7 +71,7 @@ impl Lrclib {
                 .query("album_name", q.album)
                 .query("duration", duration.to_string())
                 .call()?;
-            if resp.status().is_success() {
+            if answered(resp.status())? {
                 return Ok(Some(resp.body_mut().read_json()?));
             }
         }
@@ -80,11 +82,21 @@ impl Lrclib {
             .query("track_name", q.title)
             .query("artist_name", main_artist(q.artist))
             .call()?;
-        if !resp.status().is_success() {
+        if !answered(resp.status())? {
             return Ok(None);
         }
         let results: Vec<Track> = resp.body_mut().read_json()?;
         Ok(best(results, q.duration_s))
+    }
+}
+
+/// Whether LRCLIB has an answer: false when it doesn't know the track (or, as without an artist,
+/// can't look for it). Anything else, like 429 or 503, says nothing about the track.
+fn answered(status: StatusCode) -> Result<bool, ureq::Error> {
+    match status {
+        s if s.is_success() => Ok(true),
+        StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST => Ok(false),
+        s => Err(ureq::Error::StatusCode(s.as_u16())),
     }
 }
 
