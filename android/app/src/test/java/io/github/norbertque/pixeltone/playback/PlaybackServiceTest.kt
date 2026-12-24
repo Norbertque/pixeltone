@@ -153,12 +153,19 @@ class PlaybackServiceTest {
         val said = ArrayList<String>()
         val listening = GlobalScope.launch(Dispatchers.Unconfined, CoroutineStart.UNDISPATCHED) { app.playbackErrors.collect { said += it } }
         val player = start()
+        // Written down as it starts: Robolectric swallows sound at once, so a track may be over by the time the wait looks.
+        val played = ArrayList<String?>()
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) played += player.currentMediaItem?.mediaId
+            }
+        })
         player.setMediaItems(items(MISSING, 2, 3))
         player.prepare()
         player.play()
-        waitFor { player.isPlaying }
+        waitFor { played.isNotEmpty() }
         listening.cancel()
-        assertEquals("2", player.currentMediaItem?.mediaId)
+        assertEquals("2", played.first())
         assertEquals(listOf("Can’t play “Track $MISSING”."), said)
     }
 

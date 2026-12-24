@@ -3,7 +3,9 @@ package io.github.norbertque.pixeltone.remote
 import java.io.File
 import java.net.ServerSocket
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -55,5 +57,18 @@ class PcConnectionTest {
         assertFalse(connection.session.value!!.reached)
         assertEquals("BERRY-PC can't be reached. Is it on, with Pixeltone running, on this Wi-Fi?", withTimeout(10_000) { report.await() })
         assertNull(connection.session.value)
+    }
+
+    @Test
+    fun anotherPcPickedOnThatMessageStays() = runBlocking {
+        val connection = PcConnection(RuntimeEnvironment.getApplication(), PairedPcs(newFile()), firstConnectMs = 2_000)
+        val picked = async(Dispatchers.Unconfined) {
+            connection.errors.first()
+            connection.begin(PairedPc("other", "ATTIC-PC", "127.0.0.1", closedPort, "ab".repeat(32), "token"))
+        }
+        connection.begin(PairedPc("pc", "BERRY-PC", "127.0.0.1", closedPort, "ab".repeat(32), "token"))
+        withTimeout(10_000) { picked.await() }
+        delay(100)
+        assertEquals("other", connection.session.value?.pc?.id)
     }
 }

@@ -416,17 +416,12 @@ class PcConnection(
         if (!guest) {
             scope.launch {
                 delay(firstConnectMs)
-                synchronized(this@PcConnection) {
-                    if (!current(gen) || currentSession.value?.reached != false) return@launch
+                val why = if (mayUseLocalNetwork(context)) {
+                    "${pc.name} can't be reached. Is it on, with Pixeltone running, on this Wi-Fi?"
+                } else {
+                    "Pixeltone may not reach devices on your Wi-Fi. Allow it under Nearby devices in Android's settings."
                 }
-                reports.tryEmit(
-                    if (mayUseLocalNetwork(context)) {
-                        "${pc.name} can't be reached. Is it on, with Pixeltone running, on this Wi-Fi?"
-                    } else {
-                        "Pixeltone may not reach devices on your Wi-Fi. Allow it under Nearby devices in Android's settings."
-                    },
-                )
-                end()
+                end(gen, why) { currentSession.value?.reached == false }
             }
         }
     }
@@ -437,6 +432,18 @@ class PcConnection(
         generation++
         closeSocket()
         currentSession.value = null
+    }
+
+    /**
+     * Ends session [gen] and then says [why], if it's still the one that runs and [due] holds: on
+     * the message another PC may be picked already, and that session stays.
+     */
+    private fun end(gen: Int, why: String, due: () -> Boolean = { true }) {
+        synchronized(this) {
+            if (!current(gen) || !due()) return
+            end()
+        }
+        reports.tryEmit(why)
     }
 
     fun send(text: String): Boolean {
@@ -543,24 +550,16 @@ class PcConnection(
                 end()
             }
             401 -> {
-                reports.tryEmit("${pc.name} doesn't know this phone any more. Pair again.")
                 paired.forget(pc.id)
-                end()
+                end(gen, "${pc.name} doesn't know this phone any more. Pair again.")
             }
-            403 -> {
-                reports.tryEmit("${pc.name} only answers phones on its own local network.")
-                end()
-            }
-            CERT_FAILURE -> {
-                reports.tryEmit("Couldn't verify ${pc.name}. If Pixeltone was reinstalled there, pair again.")
-                end()
-            }
+            403 -> end(gen, "${pc.name} only answers phones on its own local network.")
+            CERT_FAILURE -> end(gen, "Couldn't verify ${pc.name}. If Pixeltone was reinstalled there, pair again.")
             else -> {
                 // Switched off or asleep: playback comes back to the phone instead of waiting there all
                 // night. A guest who walked out of the Wi-Fi may come back to the jam any time.
                 if (!guest && currentSession.value?.reached == true && lostFor >= giveUpMs) {
-                    reports.tryEmit("${pc.name} can't be reached any more. Playback is back on this phone.")
-                    end()
+                    end(gen, "${pc.name} can't be reached any more. Playback is back on this phone.")
                     return
                 }
                 currentSession.update { it?.copy(connected = false) }
