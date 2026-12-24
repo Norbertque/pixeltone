@@ -20,7 +20,7 @@ use axum_server::Handle;
 use axum_server::tls_rustls::RustlsConfig;
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
-use pp_engine::{Engine, EngineEvent, QueueItem, QueueSnapshot};
+use pp_engine::{Engine, EngineEvent, PlayerSnapshot, QueueItem, QueueSnapshot};
 use serde::Deserialize;
 use tokio::sync::broadcast;
 
@@ -97,8 +97,14 @@ const KEEP_FREE: u64 = 5 << 30;
 
 /// What goes out to connected phones, and to whom.
 enum Outbound {
-    /// Everyone: the player's state and position, library changes, errors.
+    /// Everyone: the position, library changes.
     All(String),
+    /// Everyone, but guests their own version without the PC's file paths (`None`: nothing).
+    /// The player's state, errors.
+    Split {
+        owners: String,
+        guests: Option<String>,
+    },
     /// Paired phones only: the volume, the jam as owners see it.
     Owners(String),
     /// One guest: their place in the jam.
@@ -240,18 +246,34 @@ impl RemoteServer {
 
     /// Passes an engine event on to connected phones.
     pub fn publish(&self, event: &EngineEvent) {
-        let text = match event {
+        let out = match event {
             EngineEvent::State(state) => {
                 self.prefetch_covers(state.queue_index);
-                Message::State { state }.json()
+                Outbound::Split {
+                    owners: state_text(state, false),
+                    guests: Some(state_text(state, true)),
+                }
             }
-            EngineEvent::Position { position_ms } => Message::Position {
-                position_ms: *position_ms,
-            }
-            .json(),
-            EngineEvent::Error { code, message } => Message::Error { code, message }.json(),
+            EngineEvent::Position { position_ms } => Outbound::All(
+                Message::Position {
+                    position_ms: *position_ms,
+                }
+                .json(),
+            ),
+            // The engine's messages name files by their path. Guests only need to know why the
+            // music moved on; the PC's output is the owner's business.
+            EngineEvent::Error { code, message } => Outbound::Split {
+                owners: Message::Error { code, message }.json(),
+                guests: (code == "trackFailed").then(|| {
+                    Message::Error {
+                        code,
+                        message: "A track couldn't be played.",
+                    }
+                    .json()
+                }),
+            },
         };
-        let _ = self.shared.events.send(Arc::new(Outbound::All(text)));
+        let _ = self.shared.events.send(Arc::new(out));
     }
 
     pub fn library_changed(&self) {
@@ -321,6 +343,19 @@ impl Drop for RemoteServer {
             runtime.shutdown_timeout(Duration::from_secs(2));
         }
     }
+}
+
+/// The player's state as a `state` message. Guests don't learn where the PC keeps its files (or
+/// at which address the owner's phone serves them).
+fn state_text(state: &PlayerSnapshot, guest: bool) -> String {
+    if !guest {
+        return Message::State { state }.json();
+    }
+    let mut state = state.clone();
+    if let Some(track) = &mut state.track {
+        track.path.clear();
+    }
+    Message::State { state: &state }.json()
 }
 
 fn broadcast_volume(shared: &Shared) {
@@ -926,13 +961,18 @@ fn default_limit() -> usize {
     200
 }
 
-async fn queue(State(s): State<Shared>, _: Caller, Query(page): Query<Page>) -> Response {
-    Json(
-        s.host
-            .engine()
-            .queue_entries(page.offset, page.limit.min(1000)),
-    )
-    .into_response()
+async fn queue(State(s): State<Shared>, caller: Caller, Query(page): Query<Page>) -> Response {
+    let mut rows = s
+        .host
+        .engine()
+        .queue_entries(page.offset, page.limit.min(1000));
+    // As in `state_text`.
+    if let Caller::Guest(_) = caller {
+        for row in &mut rows {
+            row.path.clear();
+        }
+    }
+    Json(rows).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1024,10 +1064,7 @@ async fn session(s: Shared, socket: WebSocket, peer: IpAddr, caller: Caller) {
     let mut events = s.events.subscribe();
     let mut greeting = vec![
         Message::Hello { server: &s.info }.json(),
-        Message::State {
-            state: &s.host.engine().snapshot(),
-        }
-        .json(),
+        state_text(&s.host.engine().snapshot(), me.is_some()),
     ];
     match &caller {
         Caller::Owner(_) => {
@@ -1056,7 +1093,9 @@ async fn session(s: Shared, socket: WebSocket, peer: IpAddr, caller: Caller) {
             event = events.recv() => match event {
                 Ok(out) => {
                     let text = match (&*out, &me) {
-                        (Outbound::All(text), _) | (Outbound::Owners(text), None) => Some(text.clone()),
+                        (Outbound::All(text), _)
+                        | (Outbound::Owners(text) | Outbound::Split { owners: text, .. }, None) => Some(text.clone()),
+                        (Outbound::Split { guests, .. }, Some(_)) => guests.clone(),
                         (Outbound::Guest { id, text }, Some(me)) if id == me => Some(text.clone()),
                         (Outbound::CloseGuests { id, reason }, Some(me)) if id.as_ref().is_none_or(|id| id == me) => {
                             let _ = tx.send(WsMessage::Text(Message::JamClosed { reason }.json().into())).await;
@@ -1072,7 +1111,7 @@ async fn session(s: Shared, socket: WebSocket, peer: IpAddr, caller: Caller) {
                 }
                 // Fell behind: the latest state says it all.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let state = Message::State { state: &s.host.engine().snapshot() }.json();
+                    let state = state_text(&s.host.engine().snapshot(), me.is_some());
                     if tx.send(WsMessage::Text(state.into())).await.is_err() {
                         break;
                     }

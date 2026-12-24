@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -37,6 +38,23 @@ fn flac(path: &Path, lyrics: Option<&str>) {
 
 /// Serves `/api/get` and `/api/search` from canned answers; records request paths.
 fn server(get: Option<&'static str>, search: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let get = match get {
+        Some(body) => ("200 OK", body),
+        None => ("404 Not Found", "{\"code\":404}"),
+    };
+    serve(move |path| {
+        if path.starts_with("/api/get") {
+            get
+        } else {
+            ("200 OK", search)
+        }
+    })
+}
+
+/// Serves status and body by request path; records the paths.
+fn serve(
+    answer: impl Fn(&str) -> (&'static str, &'static str) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -53,14 +71,7 @@ fn server(get: Option<&'static str>, search: &'static str) -> (String, Arc<Mutex
             }
             let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
             log.lock().unwrap().push(path.clone());
-            let (status, body) = if path.starts_with("/api/get") {
-                match get {
-                    Some(body) => ("200 OK", body),
-                    None => ("404 Not Found", "{\"code\":404}"),
-                }
-            } else {
-                ("200 OK", search)
-            };
+            let (status, body) = answer(&path);
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -149,6 +160,62 @@ fn online_lyrics_are_cached_and_misses_remembered() {
     svc.set_online(false);
     assert!(svc.find(&query(track)).is_none());
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_busy_lrclib_is_asked_again() {
+    const BUSY: (&str, &str) = ("503 Service Unavailable", "busy");
+    const LIMIT: (&str, &str) = ("429 Too Many Requests", "slow down");
+    const UNKNOWN: (&str, &str) = ("404 Not Found", "{\"code\":404}");
+    const WORDS: (&str, &str) = (
+        "200 OK",
+        r#"[{"duration":200.0,"syncedLyrics":"[00:02.50]Hello"}]"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let track = dir.path().join("track.flac");
+    flac(&track, None);
+    // Busy at the exact lookup, then only at the search, then well again.
+    let calls = AtomicUsize::new(0);
+    let (addr, seen) = serve(move |path| {
+        let call = calls.fetch_add(1, Ordering::Relaxed);
+        match (path.starts_with("/api/get"), call) {
+            (true, 0) => BUSY,
+            (true, _) => UNKNOWN,
+            (false, 2) => LIMIT,
+            (false, _) => WORDS,
+        }
+    });
+    let svc =
+        LyricsService::with_endpoint(dir.path().join("saved"), dir.path().join("cache"), &addr);
+    let q = query(track);
+    assert!(svc.find(&q).is_none(), "busy at the exact lookup");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(svc.find(&q).is_none(), "busy at the search");
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    let l = svc.find(&q).expect("asked again once it answers");
+    assert_eq!(l.lines[0].text, "Hello");
+}
+
+#[test]
+fn a_lookup_lrclib_refuses_still_goes_to_the_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let track = dir.path().join("track.flac");
+    flac(&track, None);
+    // Without an artist, LRCLIB's exact lookup is a bad request.
+    let (addr, _) = serve(|path| {
+        if path.starts_with("/api/get") {
+            ("400 Bad Request", "{}")
+        } else {
+            ("200 OK", r#"[{"duration":200.0,"plainLyrics":"Hello"}]"#)
+        }
+    });
+    let svc =
+        LyricsService::with_endpoint(dir.path().join("saved"), dir.path().join("cache"), &addr);
+    let q = LyricsQuery {
+        artist: String::new(),
+        ..query(track)
+    };
+    assert_eq!(svc.find(&q).unwrap().lines[0].text, "Hello");
 }
 
 #[test]
