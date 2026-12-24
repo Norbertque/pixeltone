@@ -39,6 +39,9 @@ the user turns on **Settings → Remote control**, except while a jam runs.
 | `GET /v1/jam/requests/<id>` | — | see [Jam](#jam) |
 | `POST /v1/jam/tracks?name=…` + the file | ✓ | see [Jam](#jam) |
 
+A queue row's `path` is the file on the PC, or the `url` a phone track was handed over with.
+Only paired phones get it: a guest's is always empty, here and in `state`.
+
 A library `<track>` is `{id, title, artist, album, durationMs, coverKey}`, an `<album>`
 `{id, title, artist, year, trackCount, coverKey}`; ids go into `queueAdd`.
 
@@ -54,7 +57,7 @@ PC → phone (`type`):
 
 - `hello` — `{server: <info>}`
 - `state` — `{state: PlayerSnapshot}`: `status` (`playing`/`paused`/`stopped`), `track`
-  (`title`, `artist`, `album`, `durationMs`, `coverKey`, `source`…), `currentId` (queue id),
+  (`path`, `title`, `artist`, `album`, `durationMs`, `coverKey`, `source`…), `currentId` (queue id),
   `queueIndex`, `queueLength`, `queueVersion` (changes whenever the queue does: refetch
   `/v1/queue`), `positionMs`, `repeat` (`off`/`all`/`one`), `shuffle`, `output` (`badge.label`,
   e.g. "Exclusive • 24-bit/96 kHz • Bit-perfect").
@@ -62,7 +65,8 @@ PC → phone (`type`):
 - `volume` — `{volume: {kind, db, min, max, step, muted} | null}`; `kind` is `app` (the app's
   own level in shared mode), `device` (the DAC's own volume), `software` (exclusive mode,
   attenuated in the app) or `fixed` (line level: no volume).
-- `libraryChanged`, `error` — `{code, message}` (a refused command says why).
+- `libraryChanged`, `error` — `{code, message}` (a refused command says why). Of the player's
+  own errors, guests only hear that a track couldn't be played (`trackFailed`).
 - `jam` (owners) — `{jam: {link, permissions, guests: [{id, name}], requests: [{id, name}]} |
   null}`, again whenever it changes.
 - `guest` (a guest) — `{guest: {guestId, name, permissions}}`, again when the permissions

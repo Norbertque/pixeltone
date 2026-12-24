@@ -708,7 +708,7 @@ async fn a_jams_phone_tracks_are_copies_that_go_when_it_ends() {
         &original,
     );
     assert_eq!(status, 204);
-    let rows = queue(&rig, &guest);
+    let rows = queue(&rig, &owner);
     assert_eq!(rows[0]["title"], "My Song");
     assert_eq!(rows[0]["artist"], "Band");
     assert_eq!(rows[0]["addedBy"], "Petr");
@@ -755,4 +755,73 @@ async fn a_jams_phone_tracks_are_copies_that_go_when_it_ends() {
     assert!(queue(&rig, &owner).as_array().unwrap().is_empty());
     assert!(rig.host.engine.snapshot().current_id.is_none());
     assert!(!copy.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_never_learn_where_the_pc_keeps_its_files() {
+    let rig = rig();
+    let dir = tempfile::tempdir().unwrap();
+    let file = flac(dir.path());
+    let owner = pair(&rig);
+    let link = rig.server.jam_start().link;
+    let secret = link
+        .split_once('#')
+        .unwrap()
+        .1
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("s="))
+        .unwrap()
+        .to_owned();
+    let (_, joined) = join(&rig, &secret, "guest-phone");
+    let guest = joined["token"].as_str().unwrap().to_owned();
+    let (mut owner_ws, _) = connect(&rig, &owner).await;
+    let (mut guest_ws, _) = connect(&rig, &guest).await;
+    next_of(&mut owner_ws, "jam").await;
+    next_of(&mut guest_ws, "guest").await;
+
+    // One track that plays, then one whose file is gone (`TestHost`'s library tracks).
+    rig.host
+        .engine
+        .enqueue(vec![QueueItem::from(file.clone())], false);
+    send(
+        &mut owner_ws,
+        serde_json::json!({"cmd": "queueAdd", "trackIds": [1]}),
+    )
+    .await;
+    send(&mut owner_ws, serde_json::json!({"cmd": "play"})).await;
+
+    // The owner's phone knows its own tracks by their path, so it keeps it.
+    let path = file.display().to_string();
+    let playing = async |socket: &mut Socket| loop {
+        let state = next_of(socket, "state").await["state"].take();
+        if !state["track"].is_null() {
+            break state;
+        }
+    };
+    assert_eq!(playing(&mut owner_ws).await["track"]["path"], path.as_str());
+    let state = playing(&mut guest_ws).await;
+    assert_eq!(state["track"]["title"], "song");
+    assert_eq!(state["track"]["path"], "");
+
+    let rows = queue(&rig, &owner);
+    assert_eq!(rows[0]["path"], path.as_str());
+    assert_eq!(rows[1]["path"], "/music/1.flac");
+    let rows = queue(&rig, &guest);
+    assert_eq!(rows[1]["title"], "Track 1");
+    assert_eq!(rows[0]["path"], "");
+    assert_eq!(rows[1]["path"], "");
+
+    // The state a guest gets on connecting.
+    let (mut late_ws, _) = connect(&rig, &guest).await;
+    let state = next_of(&mut late_ws, "state").await;
+    assert_eq!(state["state"]["queueLength"], 2);
+    assert!(!state.to_string().contains(dir.path().to_str().unwrap()));
+
+    // Why the music moved on, without the file's name in it.
+    let error = next_of(&mut owner_ws, "error").await;
+    assert_eq!(error["code"], "trackFailed");
+    assert!(error["message"].as_str().unwrap().contains("/music/1.flac"));
+    let error = next_of(&mut guest_ws, "error").await;
+    assert_eq!(error["code"], "trackFailed");
+    assert_eq!(error["message"], "A track couldn't be played.");
 }
